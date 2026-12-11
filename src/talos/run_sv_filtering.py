@@ -52,7 +52,7 @@ OUTPUT_INFO_FIELDS = [
     ('gnomad_sv_ID', '1', 'String', 'gnomAD SV ID of the best qualifying match, from SVAFotate Best_gnomAD_ID'),
     ('gnomad_sv_AF', '1', 'Float', 'gnomAD SV AF, the maximum across qualifying matches, from SVAFotate Max_AF'),
     ('bnd', '.', 'String', 'Gene symbols with an exonic breakend, from PREDICTED_BREAKEND_EXONIC'),
-    ('lof', '.', 'String', 'Gene symbols with a predicted loss of function, from PREDICTED_LOF'),
+    ('lof', '.', 'String', 'Gene symbols with a predicted loss of function, from PREDICTED_LOF and PREDICTED_INTRAGENIC_EXON_DUP'),
     ('n_het', '1', 'Integer', 'Callset heterozygous sample count, from N_HET'),
     ('n_homalt', '1', 'Integer', 'Callset hom-alt sample count, from N_HOMALT'),
     ('svlen', '1', 'Integer', 'SV length, from SVLEN'),
@@ -91,10 +91,17 @@ def rearrange_annotations(
         a new dict of the curated annotations
     """
 
-    predicted_lof = info.get('PREDICTED_LOF', [])
-    predicted_bnd = info.get('PREDICTED_BREAKEND_EXONIC', [])
-    lof = set(predicted_lof.split(',')) if isinstance(predicted_lof, str) else set(predicted_lof)
-    bnd = set(predicted_bnd.split(',')) if isinstance(predicted_bnd, str) else set(predicted_bnd)
+    predicted_lof = info.get('PREDICTED_LOF') or []
+    # CCM: treat intragenic exon duplications as LoF; field is optional and absent on callers/records without it
+    predicted_exon_dup = info.get('PREDICTED_INTRAGENIC_EXON_DUP') or []
+    predicted_bnd = info.get('PREDICTED_BREAKEND_EXONIC') or []
+    lof = {
+        gene
+        for raw in (predicted_lof, predicted_exon_dup)
+        for gene in (raw.split(',') if isinstance(raw, str) else raw)
+        if gene
+    }
+    bnd = {gene for gene in (predicted_bnd.split(',') if isinstance(predicted_bnd, str) else predicted_bnd) if gene}
 
     # trying to sustain backwards compatibility with a changing GATK-SV/gCNV pipeline combination
     if uses_af_male_spelling:
@@ -360,8 +367,13 @@ def main(vcf_path: str, panelapp_path: str, pedigree: str, vcf_out: str):
             variant.CHROM, variant.POS, variant.INFO.get('END'), variant.INFO.get('SVTYPE'), regions
         )
 
-        # drop rows with no LOF consequences or region matches
-        if not (variant.INFO.get('PREDICTED_LOF') or variant.INFO.get('PREDICTED_BREAKEND_EXONIC') or region_matches):
+        # drop rows with no LOF consequences, intragenic exon duplications, or region matches
+        if not (
+            variant.INFO.get('PREDICTED_LOF')
+            or variant.INFO.get('PREDICTED_INTRAGENIC_EXON_DUP')
+            or variant.INFO.get('PREDICTED_BREAKEND_EXONIC')
+            or region_matches
+        ):
             continue
 
         raw_info = dict(variant.INFO)

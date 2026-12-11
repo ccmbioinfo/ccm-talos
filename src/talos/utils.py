@@ -1022,19 +1022,20 @@ def annotate_variant_dates_using_prior_results(results: ResultData, previous_res
         if sample not in previous_results.results:
             continue
 
-        # one variant can be reported once per MOI (e.g. X_Male and X_Dominant), so a coordinate can carry several
-        # results in either run - group both sides by coordinate, never assume one result per variant
-        new_vars: dict[str, list[ReportVariant]] = defaultdict(list)
+        # CCM: key history by (coordinate, gene) rather than coordinate alone, because multi-gene SVs emit one row
+        # per affected gene and each gene has independent panel confidence / phenotype match / newly-green history.
+        # One variant-gene can still be reported once per MOI (e.g. X_Male and X_Dominant), so keep a list per key.
+        new_vars: dict[tuple[str, str], list[ReportVariant]] = defaultdict(list)
         for new_var in content.variants:
-            new_vars[new_var.var_data.coordinates.string_format].append(new_var)
+            new_vars[(new_var.var_data.coordinates.string_format, new_var.gene)].append(new_var)
 
-        old_vars: dict[str, list[ReportVariant]] = defaultdict(list)
+        old_vars: dict[tuple[str, str], list[ReportVariant]] = defaultdict(list)
         for old_var in previous_results.results[sample].variants:
-            old_vars[old_var.var_data.coordinates.string_format].append(old_var)
+            old_vars[(old_var.var_data.coordinates.string_format, old_var.gene)].append(old_var)
 
-        for coord, old_results in old_vars.items():
-            # we didn't recover this variant in the current run - insert it into new results, marking as not found
-            if coord not in new_vars:
+        for var_key, old_results in old_vars.items():
+            # we didn't recover this variant-gene in the current run - insert it into new results, marking as not found
+            if var_key not in new_vars:
                 for old_var in old_results:
                     old_var.categories = {translate_category(key): val for key, val in old_var.categories.items()}
                     old_var.found_in_current_run = False
@@ -1043,9 +1044,9 @@ def annotate_variant_dates_using_prior_results(results: ResultData, previous_res
                     content.variants.append(old_var)
                 continue
 
-            # every current result for this variant inherits the full history, from all of its prior results
+            # every current result for this variant-gene inherits the full history, from all of its prior results
             history = _combine_prior_results(old_results)
-            for new_var in new_vars[coord]:
+            for new_var in new_vars[var_key]:
                 _carry_history_forward(new_var, history)
 
                 # support variants are specific to one MOI (e.g. a comp-het partner), so only carry them between
@@ -1065,7 +1066,7 @@ def _combine_prior_results(old_results: list[ReportVariant]) -> ReportVariant:
     category, the earliest phenotype match & newly-green dates, and the highest ClinVar stars & panel confidence.
 
     Args:
-        old_results (list[ReportVariant]): all results at one coordinate for one sample, from the previous run
+        old_results (list[ReportVariant]): all results at one coordinate and gene for one sample, from the previous run
 
     Returns:
         a copy of the first result, with the history fields combined across all the results
