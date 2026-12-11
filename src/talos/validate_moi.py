@@ -555,6 +555,12 @@ def main(
             ped.set_participants(ped.as_singletons())
             ped.set_participants(ped.get_affected_members())
 
+        # Display-only AD/DP/GQ is retained for the relatives of each carrier, not for every cohort member
+        family_members_by_sample = {
+            member.sample_id: {relative.sample_id for relative in ped.by_family[member.family_id]}
+            for member in ped.participants.values()
+        }
+
         # set up the inheritance checks
         moi_lookup = set_up_moi_filters(panelapp_data=panelapp, pedigree=ped)
 
@@ -568,6 +574,7 @@ def main(
                 variant_sources=source_vcfs,
                 panelapp=panelapp,
                 ped_samples=ped_samples,
+                family_members_by_sample=family_members_by_sample,
             )
 
             result_list.extend(
@@ -583,7 +590,11 @@ def main(
         if 'mito' in source_vcfs:
             result_list.extend(
                 apply_moi_to_variants(
-                    variant_dict=gather_gene_dict_from_mito(source_vcfs['mito'], ped_samples=ped_samples),
+                    variant_dict=gather_gene_dict_from_mito(
+                        source_vcfs['mito'],
+                        ped_samples=ped_samples,
+                        family_members_by_sample=family_members_by_sample,
+                    ),
                     moi_lookup=moi_lookup,
                     panelapp_data=panelapp,
                     pedigree=ped,
