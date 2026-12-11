@@ -110,10 +110,10 @@ scp /path/to/output/talos_13.0.0_amd64.tar \
 
 #### 3. Build and validate Singularity on HPF
 
-From the cloned repository in an interactive HPF compute session:
+From the cloned repository on HPF, submit the Slurm job (or run with `bash` in an interactive compute session):
 
 ```bash
-bash docker/scripts/build_singularity.sh \
+sbatch docker/scripts/build_singularity.sh \
     /path/to/talos/resources/container
 ```
 
@@ -151,59 +151,24 @@ bash "$TALOS_BASE/repo/ccm-talos/large_files/gather_files.sh"
 
 ### 2. Optional: AlphaGenome AVI and SpliceAI2 scores
 
-Talos 13.0.0 supports AlphaGenome AVI (`avi_raw`, `avi_phred`) and SpliceAI2
-(`spliceai2_summary_score`, `donor_gain`, `donor_loss`, `acceptor_gain`, `acceptor_loss`) natively
-during `preparation.nf`. Neither dataset is downloaded by `gather_files.sh` due to licence terms.
-**Once `preparation.nf` builds `resources/prepared/avi_snv_echtvar.zip` and
-`resources/prepared/spliceai2.zip`, the raw inputs in `resources/reference/` are never read again
-and can be deleted.**
+Neither dataset is downloaded by `gather_files.sh` due to licence terms. To enable them, download
+the raw files into `$TALOS_BASE/resources/reference/` before running `preparation.nf`:
 
-#### AlphaGenome AVI (`avi_snv.zip`)
+- **AlphaGenome AVI**: download `avi_scores_snvs_tabix.zip` from the
+  [AlphaGenome Downloads page](https://deepmind.google.com/science/alphagenome/downloads) (or pack a
+  bgzipped + tabix-indexed table uncompressed with `zip -0`). Talos expects
+  `$TALOS_BASE/resources/reference/avi_snv.zip` and encodes it into
+  `$TALOS_BASE/resources/prepared/avi_snv_echtvar.zip`.
+- **SpliceAI2**: download the precomputed GRCh38 scores from
+  [illumina-ai/SpliceAI2-data](https://huggingface.co/datasets/illumina-ai/SpliceAI2-data) (per-contig
+  `chrN.tsv.gz` tables for SNVs and indels). Talos expects
+  `$TALOS_BASE/resources/reference/spliceai2/snv/` and
+  `$TALOS_BASE/resources/reference/spliceai2/indel/`, and encodes them into
+  `$TALOS_BASE/resources/prepared/spliceai2.zip`.
 
-1. Accept DeepMind's Terms of Service and download `avi_scores_snvs_tabix.zip` (~88.5 GB) from the
-   [AlphaGenome Downloads page](https://deepmind.google.com/science/alphagenome/downloads), and place
-   it at `$TALOS_BASE/resources/reference/avi_snv.zip`.
-   - *(HPF shortcut)*: If a bgzipped + tabix-indexed 6-column table
-     (`#CHROM POS REF ALT raw_score PHRED`) is already on HPF, pack it uncompressed with:
-     `zip -0 -j "$TALOS_BASE/resources/reference/avi_snv.zip" <table.tsv.gz> <table.tsv.gz.tbi>`.
-2. After `preparation.nf` produces `$TALOS_BASE/resources/prepared/avi_snv_echtvar.zip`, remove
-   `$TALOS_BASE/resources/reference/avi_snv.zip`. To disable AVI, set `avi_snv_echtvar = null` in
-   `configs/hpf.config`.
-
-#### SpliceAI2 (`spliceai2/snv` and `spliceai2/indel`)
-
-1. Either download the precomputed scores from
-   [illumina-ai/SpliceAI2-data](https://huggingface.co/datasets/illumina-ai/SpliceAI2-data) after
-   accepting Illumina's non-commercial terms:
-   ```bash
-   hf auth login
-   hf download illumina-ai/SpliceAI2-data \
-     --repo-type dataset \
-     --include "precomputed_scores_v2.0/*" \
-     --local-dir "$TALOS_BASE/resources/reference/spliceai2_raw"
-   ```
-   and place/symlink the per-contig `snv/chrN.tsv.gz` and `indel/chrN.tsv.gz` tables under
-   `$TALOS_BASE/resources/reference/spliceai2/{snv,indel}`, **or** split existing tabix-indexed
-   `snv/all_chrs.tsv.gz` and `indel/all_chrs.tsv.gz` tables by chromosome:
-   ```bash
-   module load htslib
-   OUT="$TALOS_BASE/resources/reference/spliceai2"
-   mkdir -p "$OUT/snv" "$OUT/indel"
-   for kind in snv indel; do
-       src="${kind}/all_chrs.tsv.gz"
-       header=$(gzip -dc "$src" | awk 'NR==1 { print; exit }')
-       for chr in $(tabix -l "$src"); do
-           case "$chr" in
-               chr[1-9]|chr1[0-9]|chr2[0-2]|chrX|chrY)
-                   { printf '%s\n' "$header"; tabix "$src" "$chr"; } | gzip -c > "${OUT}/${kind}/${chr}.tsv.gz"
-                   ;;
-           esac
-       done
-   done
-   ```
-2. After `preparation.nf` produces `$TALOS_BASE/resources/prepared/spliceai2.zip`, delete
-   `$TALOS_BASE/resources/reference/spliceai2`. To disable SpliceAI2, set `spliceai2_echtvar = null`
-   in `configs/hpf.config`.
+Once `preparation.nf` builds the two `.zip` archives in `resources/prepared/`, the raw files in
+`resources/reference/` are no longer read and can be deleted. To disable either predictor, set
+`avi_snv_echtvar = null` or `spliceai2_echtvar = null` in `configs/hpf.config`.
 
 ---
 
