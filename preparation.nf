@@ -189,11 +189,13 @@ workflow {
         ParseManeIntoJson(channel.fromPath(params.mane, checkIfExists: true))
     }
 
-    String current_panelapp = "${params.processed_annotations}/panelapp_${evidence_month}.json"
+    String evidence_panelapp = "${params.processed_annotations}/panelapp_${evidence_month}.json"
+    String evidence_panelapp_backup = "${evidence_panelapp}.bk"
 
-    if (!file(current_panelapp).exists()) {
+    if (!file(evidence_panelapp).exists() || !file(evidence_panelapp_backup).exists()) {
         DownloadPanelApp(
             evidence_month,
+            evidence_date ?: '',
         )
     }
 }
