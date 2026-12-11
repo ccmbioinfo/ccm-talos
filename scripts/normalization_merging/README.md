@@ -1,6 +1,6 @@
 # Small-variant, SV and CNV normalisation + cohort merges
 
-TALOS, and the tools it runs (GATK SVAnnotate, SVAFotate, Hail), expect the input VCFs in a certain format. These
+TALOS, and the tools it runs (GATK SVAnnotate, SVAFotate, `cyvcf2`), expect the input VCFs in a certain format. These
 scripts help normalize and merge per-family VCFs so they are in that format. See below for how to run each script and
 what it does.
 
@@ -50,7 +50,7 @@ Each VCF is normalized as follows:
   variant: `bcftools annotate -x FILTER/MONOALLELIC`
 - Left-align against the GRCh38 reference used by TALOS and split multi-allelic sites into one record per allele:
   `bcftools norm -f ref.fa --check-ref e -m -any`
-- Set half-missing genotypes (`./1`, written by GLnexus) to `0/1`, and `./0` to `0/0`. Hail cannot store partial calls:
+- Set half-missing genotypes (`./1`, written by GLnexus) to `0/1`, and `./0` to `0/0`. `cyvcf2` treats partial calls as unknown, which would lose those carriers:
   `bcftools +setGT -- -t ./x -n 0`
 - Remove exact duplicate records: `bcftools norm --rm-dup exact`
 
@@ -120,7 +120,7 @@ Normalization for every caller:
   `N[chr11:30000000[` gives `CHR2=chr11`, `END2=30000000`) and added as `CHR2`/`END2`. This is the GATK-SV
   convention, which SVAnnotate uses to annotate the partner end. Breakends whose partner is on an alternate contig are
   removed.
-- Set half-missing genotypes (`./1`, mainly DRAGEN CNV and Sawfish gains) to `0/1`. Hail cannot store partial calls.
+- Set half-missing genotypes (`./1`, mainly DRAGEN CNV and Sawfish gains) to `0/1`. `cyvcf2` treats partial calls as unknown, which would lose those carriers.
 - Remove records where none of the family’s samples carries the ALT.
 
 Caller-specific steps:

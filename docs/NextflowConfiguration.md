@@ -61,7 +61,8 @@ These parameters are used by the SV annotation workflow. Its reference checks ru
 | `svannotate_noncoding_bed` | Path in `large_files` to the GATK-SV non-coding elements BED                                        |
 | `ref_dict`                 | Path in `processed_annotations` to the sequence dictionary. Generated on the first SV run if absent |
 | `sv_overlap_fraction`      | Reciprocal overlap fraction required to match an SV against the gnomAD reference. Defaults to `0.5` |
-| `gatk_container`           | Docker image for GATK SVAnnotate. Pulled from the public registry, not built locally                |
+| `gatk_container`           | Docker image (or local `.sif` path under Singularity) for GATK SVAnnotate. Pulled from the public registry, not built locally |
+| `gatk_image`               | Remote image URI pulled by `preparation.nf` (`PullGatkImage`) when `gatk_container` points at a missing `.sif` under Singularity |
 
 ### Providing the input
 

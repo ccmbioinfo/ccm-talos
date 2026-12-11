@@ -33,16 +33,16 @@ fi
 REPOSITORY="$TALOS_BASE/repo/ccm-talos"
 RUN_TMP="$TALOS_BASE/tmp/runs/$RUN_NAME"
 WORK_DIR="$RUN_TMP/work"
-export TALOS_SPARK_DIR="$RUN_TMP/spark"
 LOG_DIR="$TALOS_BASE/logs/talos"
 RUN_DATE=$(date '+%Y-%m-%d')
+RUN_DATE_COMPACT=$(date '+%Y%m%d')
 
 test -s "$INPUT_TSV"
 
 mkdir -p \
     "$OUTPUT_DIR" \
     "$WORK_DIR" \
-    "$TALOS_SPARK_DIR"
+    "$TALOS_BASE/tmp"
 
 module load nextflow/26.04.6
 module load Singularity/3.11.3
@@ -55,7 +55,7 @@ NEXTFLOW_ARGS=(
     -c configs/hpf.config
     -work-dir "$WORK_DIR"
     --input_tsv "$INPUT_TSV"
-    -output-dir "$OUTPUT_DIR"
+    --outdir "$OUTPUT_DIR"
 )
 
 if [[ -n "$EVIDENCE_DATE" ]]; then
@@ -71,13 +71,15 @@ if (( ${#COHORTS[@]} == 0 )); then
 fi
 
 for cohort in "${COHORTS[@]}"; do
-    result_dir="$OUTPUT_DIR/${cohort}_outputs"
+    result_dir="$OUTPUT_DIR/${cohort}_analysis_${RUN_DATE_COMPACT}"
     test -s "$result_dir/${cohort}_full_results_${RUN_DATE}.json"
     test -s "$result_dir/${cohort}_report_${RUN_DATE}.html"
     test -s "$result_dir/${cohort}_panelapp.json"
     test -s "$result_dir/${cohort}_small_variants_labelled.vcf.bgz"
     test -s "$result_dir/${cohort}_small_variants_labelled.vcf.bgz.tbi"
 done
+
+test -s "$OUTPUT_DIR/talos_input_${RUN_DATE_COMPACT}.tsv"
 
 rm -r "$RUN_TMP"
 

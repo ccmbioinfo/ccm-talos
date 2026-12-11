@@ -14,6 +14,7 @@ The data prepared in this workflow is:
 - The reference FASTA index (.fai), saved alongside the FASTA rather than in processed_annotations
 - Optional: AlphaGenome AVI SNV scores, encoded for echtvar (only if params.avi_snv is present)
 - Optional: SpliceAI2 precomputed SNV and indel scores, encoded for echtvar (only if params.spliceai2_echtvar is set)
+- With Singularity, the GATK image for the optional SV pathway, when gatk_container points at a missing local .sif
 
 Every step is skipped if its product already exists. Each process publishes what it makes straight to
 params.processed_annotations with publishDir - see docs/adr/0001.
@@ -35,6 +36,7 @@ include { IndexReference } from './nextflow/modules/prep/IndexReference/main'
 include { MakeClinvarbitrationPm5 } from './nextflow/modules/prep/MakeClinvarbitrationPm5/main'
 include { ResummariseRawSubmissions } from './nextflow/modules/prep/ResummariseRawSubmissions/main'
 include { ParseManeIntoJson } from './nextflow/modules/prep/ParseManeIntoJson/main'
+include { PullGatkImage } from './nextflow/modules/prep/PullGatkImage/main'
 
 
 workflow {
@@ -50,6 +52,13 @@ workflow {
     def evidence_month = evidence_date ? evidence_date.substring(0, 7) : current_month
 
     ch_gff = channel.fromPath(params.ensembl_gff, checkIfExists: true)
+
+    // GATK image for the optional SV pathway, pulled once on Singularity sites when the .sif is missing.
+    if (workflow.containerEngine == 'singularity'
+            && params.gatk_container.toString().endsWith('.sif')
+            && !file(params.gatk_container).exists()) {
+        PullGatkImage(params.gatk_image, file(params.gatk_container).name)
+    }
 
     // index the reference FASTA, once, writing <fasta>.fai next to it. Annotation reads the contig lengths from it
     // to split VCFs into scatter regions

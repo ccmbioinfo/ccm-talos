@@ -15,7 +15,6 @@ REPOSITORY="$TALOS_BASE/repo/ccm-talos"
 RUN_LABEL="${EVIDENCE_DATE:-current}"
 RUN_TMP="$TALOS_BASE/tmp/preparation/$RUN_LABEL"
 WORK_DIR="$RUN_TMP/work"
-export TALOS_SPARK_DIR="$RUN_TMP/spark"
 RUN_DATE=$(date '+%Y-%m-%d')
 LOG_DIR="$TALOS_BASE/logs/preparation"
 
@@ -27,7 +26,7 @@ fi
 mkdir -p \
     "$LOG_DIR" \
     "$WORK_DIR" \
-    "$TALOS_SPARK_DIR"
+    "$TALOS_BASE/tmp"
 
 module load nextflow/26.04.6
 module load Singularity/3.11.3
@@ -52,12 +51,17 @@ if [[ -z "$EVIDENCE_MONTH" ]]; then
     EVIDENCE_MONTH=$(date '+%Y-%m')
 fi
 
-test -d "$TALOS_BASE/resources/prepared/clinvarbitration_${EVIDENCE_MONTH}.ht"
-test -d "$TALOS_BASE/resources/prepared/clinvarbitration_${EVIDENCE_MONTH}.pm5.ht"
+test -s "$TALOS_BASE/resources/reference/ref.fa.fai"
+test -s "$TALOS_BASE/resources/prepared/clinvarbitration_${EVIDENCE_MONTH}.all.vcf.bgz"
+test -s "$TALOS_BASE/resources/prepared/clinvarbitration_${EVIDENCE_MONTH}.pm5.json"
+test -s "$TALOS_BASE/resources/prepared/clinvarbitration_${EVIDENCE_MONTH}.tsv"
+test -s "$TALOS_BASE/resources/prepared/clinvarbitration_${EVIDENCE_MONTH}.zip"
 test -s "$TALOS_BASE/resources/prepared/panelapp_${EVIDENCE_MONTH}.json"
 test -s "$TALOS_BASE/resources/prepared/panelapp_${EVIDENCE_MONTH}.json.bk"
 test -s "$TALOS_BASE/resources/prepared/mane.json"
 test -s "$TALOS_BASE/resources/prepared/alphamissense.zip"
+test -s "$TALOS_BASE/resources/prepared/mitimpact.zip"
+test -s "$TALOS_BASE/resources/prepared/mitotip.zip"
 test -s "$TALOS_BASE/resources/container/gatk_4.6.2.0.sif"     # PullGatkImage (hpf.config gatk_container)
 
 rm -r "$RUN_TMP"

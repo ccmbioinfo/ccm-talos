@@ -81,6 +81,10 @@ process NormaliseVcf {
             -Ou \
             --no-version \
             - | \
+        bcftools sort \
+            -m 256M \
+            -T ./sort-tmp \
+            -Ou | \
         ${write_bcf}
 
         # -G drops all samples/genotypes - the annotation tools only need the sites
