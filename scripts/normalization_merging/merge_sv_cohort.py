@@ -16,7 +16,8 @@ from pathlib import Path
 
 KEEP_INFO = ["SVTYPE", "SVLEN", "END", "CHR2", "END2", "CIPOS", "CIEND", "IMPRECISE", "MATEID",
              "SVLEN_LOWER_BOUND", "SV_CALLER"]
-KEEP_FORMAT = ["GT", "CN"]
+# AD / DP: per-sample read support, defined the same way for every caller by normalize_sv.py (CNV callers have none)
+KEEP_FORMAT = ["GT", "CN", "AD", "DP"]
 
 # truvari executable: $TRUVARI if set, else "truvari" on PATH (on HPF: /hpf/tools/alma8/truvari/5.1.1/bin/truvari)
 TRUVARI = os.environ.get("TRUVARI", "truvari")

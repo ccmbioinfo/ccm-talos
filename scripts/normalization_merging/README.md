@@ -121,6 +121,10 @@ Normalization for every caller:
   convention, which SVAnnotate uses to annotate the partner end. Breakends whose partner is on an alternate contig are
   removed.
 - Set half-missing genotypes (`./1`, mainly DRAGEN CNV and Sawfish gains) to `0/1`. `cyvcf2` treats partial calls as unknown, which would lose those carriers.
+- Per-sample read support as `FORMAT/AD` (reference, alternate reads) and `FORMAT/DP`, defined the same way for every
+  caller, from the fields crg2-pacbio and CPHI-DRAGEN-anno report for that caller (see the caller-specific steps).
+  The CNV callers (HiFiCNV, DRAGEN CNV) have no read support, so any `AD`/`DP` they write is removed; they keep
+  `FORMAT/CN`. A carrier without `AD` on a read-support call is counted in the QC as `changed_carrier_without_ad_<caller>`.
 - Remove records where none of the family’s samples carries the ALT.
 
 Caller-specific steps:
@@ -138,6 +142,11 @@ Caller-specific steps:
 - DRAGEN CNV, set a no-call (`./.`) with CN 2 to `0/0`.
 - DRAGEN SV, insertions that DRAGEN could not fully assemble have no `SVLEN`, so `SVLEN` = length of
   `INFO/LEFT_SVINSSEQ` + length of `INFO/RIGHT_SVINSSEQ`.
+- DRAGEN SV, `AD` = paired-read support (`PR`) + split-read support (`SR`), per allele, and `DP` = reference +
+  alternate reads of that `AD`. CPHI-DRAGEN-anno reports `PR` and `SR` separately; a fragment can be counted in both,
+  so `AD` can slightly overstate the support. `PR` and `SR` are kept in the family VCF.
+- pbsv, `AD` and `DP` as written by pbsv (crg2-pacbio reports the same). If `DP` is missing, `DP` = reference +
+  alternate reads of `AD`.
 - Sawfish, the SVs and CNVs are in one VCF, and each record's `SVCLAIM` gives its support: `J` breakpoint, `D` depth
   (copy number) only, `DJ` both. Sawfish already merges a junction SV and a CNV of the same event into one `DJ`
   record, so the VCF is not split into SV and CNV parts (as crg2-pacbio does, which puts `DJ` records in both).
@@ -145,6 +154,11 @@ Caller-specific steps:
   a no-call (`./.`) on them is set to `0/0`, as for HiFiCNV.
 - Sawfish, remove `<CNV>` records (`SVTYPE=CNV`), intervals where some samples gain and others lose copies, so they
   have no single type.
+- Sawfish, `AD` as written by Sawfish, and `DP` = reference + alternate reads of `AD`, as crg2-pacbio does (Sawfish
+  writes no `DP`). Depth-only records (`sawfish-cnv`) have no breakpoint reads, so `AD`/`DP` are missing and `CN` is
+  the support.
+- For Sawfish and DRAGEN SV, `DP` is therefore the number of reads informative at the breakpoints, not the local
+  coverage. The alternate fraction `AD[1] / DP` still applies.
 - Sawfish and HiFiCNV, `FORMAT/CN` is changed from Float to Integer so it matches the other callers in the merge.
 
 ### 4. `merge_sv_cohort.py`
@@ -178,7 +192,8 @@ FAM3        /path/FAM3.sv.sawfish.vcf.gz                                       /
 Cohort merge:
 
 - Keep only the fields shared by every caller and used downstream (INFO `SVTYPE`, `SVLEN`, `END`, `CHR2`, `END2`,
-  `CIPOS`, `CIEND`, `IMPRECISE`, `MATEID`; FORMAT `GT`, `CN`).
+  `CIPOS`, `CIEND`, `IMPRECISE`, `MATEID`; FORMAT `GT`, `CN`, `AD`, `DP`). `AD`/`DP` are only present for the
+  read-support callers, and are missing (`.`) for CNV calls.
 - Rank the callers pbsv and Sawfish > DRAGEN SV > HiFiCNV and Sawfish depth-only calls > DRAGEN CNV, so that when
   truvari collapses overlapping calls of the same event anywhere in the cohort, an SV call is kept over a CNV call
   (e.g. pbsv over HiFiCNV, as its breakpoints should be more precise), and long read over short read within each.
