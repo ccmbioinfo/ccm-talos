@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
+#SBATCH --job-name=talos_build_sif
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+#SBATCH --time=02:00:00
+#SBATCH --output=%x.%j.out
+#SBATCH --error=%x.%j.err
+
 set -euo pipefail
 
-# Usage: bash docker/scripts/build_singularity.sh /path/to/containers
+# Usage:
+#   sbatch docker/scripts/build_singularity.sh /path/to/containers
+#   (also works directly with `bash` in an interactive HPF compute session)
 
-OUTPUT_DIR="$1"
+OUTPUT_DIR="${1:?Usage: sbatch docker/scripts/build_singularity.sh /path/to/containers}"
 
 # Load Singularity on HPF
 module load Singularity/3.11.3
