@@ -149,8 +149,8 @@
     </td>
     <td>
         {# First Tagged #}
-        {{ variant.first_tagged }} {% for emoji in variant.new_emojis %}
-            {{ emoji|e }}
+        {{ variant.first_tagged }}{% for emoji, description in variant.new_emojis %}
+            <span data-bs-toggle="tooltip" data-bs-placement="top" data-bs-title="{{ description|e }}">{{ emoji|e }}</span>
         {% endfor %}
     </td>
     <td>

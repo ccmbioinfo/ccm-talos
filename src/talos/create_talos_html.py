@@ -62,6 +62,12 @@ REASON_EMOJIS = {
     'pheno': '🎯',
     'green': '🚦',
 }
+REASON_EMOJI_DESCRIPTIONS = {
+    'new': 'Additional category assigned in this run',
+    'clinvar': 'ClinVar star count increased',
+    'pheno': 'Newly phenotype-matched',
+    'green': 'Newly Green in PanelApp',
+}
 
 # the labelled SV VCF's gnomAD SV ID (run_sv_filtering writes gnomad_sv_ID; INFO keys are lowercased on read)
 GNOMAD_SV_KEY = 'gnomad_sv_id'
@@ -824,12 +830,13 @@ class Variant:
         return mane_consequences, mane_hgvsps
 
     @staticmethod
-    def assign_candidate_status(vardata: ReportVariant, run_date: str) -> tuple[str, list[str]]:
+    def assign_candidate_status(vardata: ReportVariant, run_date: str) -> tuple[str, list[tuple[str, str]]]:
         """
-        Classify this candidate relative to the run which produced it, and pick the emojis explaining any update.
+        Classify this candidate relative to the run which produced it, and pick the `(emoji, description)` pairs
+        explaining any update.
 
         Returns:
-            ('new' | 'updated' | 'unchanged', list of emojis)
+            ('new' | 'updated' | 'unchanged', list of (emoji, description) tuples)
             new: every category was first seen in this run (incl. new samples and runs without history)
             updated: seen before, and one or more emoji reasons apply this run
         """
@@ -842,15 +849,15 @@ class Variant:
         if min(category_dates) >= run_date:
             return 'new', []
 
-        display_emojis: list[str] = []
+        display_emojis: list[tuple[str, str]] = []
         if vardata.confidence_increase:
-            display_emojis.append(REASON_EMOJIS['green'])
+            display_emojis.append((REASON_EMOJIS['green'], REASON_EMOJI_DESCRIPTIONS['green']))
         if vardata.date_of_phenotype_match and vardata.date_of_phenotype_match >= run_date:
-            display_emojis.append(REASON_EMOJIS['pheno'])
+            display_emojis.append((REASON_EMOJIS['pheno'], REASON_EMOJI_DESCRIPTIONS['pheno']))
         if max(category_dates) >= run_date:
-            display_emojis.append(REASON_EMOJIS['new'])
+            display_emojis.append((REASON_EMOJIS['new'], REASON_EMOJI_DESCRIPTIONS['new']))
         if vardata.clinvar_increase:
-            display_emojis.append(REASON_EMOJIS['clinvar'])
+            display_emojis.append((REASON_EMOJIS['clinvar'], REASON_EMOJI_DESCRIPTIONS['clinvar']))
 
         return ('updated' if display_emojis else 'unchanged'), display_emojis
 
