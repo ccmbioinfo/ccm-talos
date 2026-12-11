@@ -638,7 +638,7 @@ class Variant:
 
         self.reasons = report_variant.reasons
         self.genotypes = report_variant.genotypes
-        # per-family-member AD/DP/GQ (small variants only; empty for older results), and the proband's own call
+        # per-family-member AD/DP/GQ/CN (small and structural variants; empty for older results), and the proband's own call
         self.sample_calls = report_variant.sample_calls
         self.proband_call = self.sample_calls.get(report_variant.sample)
         self.ext_labels = ext_labels

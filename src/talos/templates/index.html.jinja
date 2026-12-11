@@ -609,11 +609,15 @@
         if (rowData.variantType === 'StructuralVariant' && variantData.info) {
             var svLen = variantData.info.svlen;
             var svType = variantData.info.svtype;
+            var svCaller = variantData.info.sv_caller;
             if (svType) {
                 html += '<dt class="col-sm-4">Structural details</dt><dd class="col-sm-8">';
                 html += escapeHtml(String(svType));
                 if (svLen !== undefined && svLen !== null) {
                     html += ' ' + escapeHtml(String(svLen)) + 'bp';
+                }
+                if (svCaller) {
+                    html += ' (' + escapeHtml(String(svCaller)) + ')';
                 }
                 html += '</dd>';
             }
@@ -810,12 +814,27 @@
                     html += escapeHtml(familyDisplay[sampleId]) + ' - ' + escapeHtml(genotypes[sampleId]);
                     var call = sampleCalls[sampleId];
                     if (call) {
-                        var callDetails = [
-                            'AD: ' + (Array.isArray(call.ad) ? call.ad.join(',') : 'NA'),
-                            'DP: ' + (call.dp !== undefined && call.dp !== null ? String(call.dp) : 'NA'),
-                            'GQ: ' + (call.gq !== undefined && call.gq !== null ? String(call.gq) : 'NA')
-                        ];
-                        html += ' | ' + escapeHtml(callDetails.join(' | '));
+                        var callDetails = [];
+                        if (rowData.variantType === 'StructuralVariant') {
+                            if (Array.isArray(call.ad)) {
+                                callDetails.push('AD(ref/alt): ' + call.ad.join(','));
+                            }
+                            if (call.dp !== undefined && call.dp !== null) {
+                                callDetails.push('DP: ' + String(call.dp));
+                            }
+                            if (call.cn !== undefined && call.cn !== null) {
+                                callDetails.push('CN: ' + String(call.cn));
+                            }
+                        } else {
+                            callDetails = [
+                                'AD(ref/alt): ' + (Array.isArray(call.ad) ? call.ad.join(',') : 'NA'),
+                                'DP: ' + (call.dp !== undefined && call.dp !== null ? String(call.dp) : 'NA'),
+                                'GQ: ' + (call.gq !== undefined && call.gq !== null ? String(call.gq) : 'NA')
+                            ];
+                        }
+                        if (callDetails.length > 0) {
+                            html += ' | ' + escapeHtml(callDetails.join(' | '));
+                        }
                     }
                     html += '<br>';
                 }

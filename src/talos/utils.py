@@ -598,6 +598,25 @@ def _call_metric_values(var: 'cyvcf2.Variant', attribute: str, sample_count: int
     return list(values)
 
 
+def _format_scalar_values(var: 'cyvcf2.Variant', field: str, sample_count: int) -> list[Any]:
+    """Return a per-sample scalar FORMAT field via cyvcf2.Variant.format(), or all-missing if absent."""
+    if field not in getattr(var, 'FORMAT', ()):
+        return [None] * sample_count
+    try:
+        values = var.format(field)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return [None] * sample_count
+    if values is None:
+        return [None] * sample_count
+    result: list[Any] = []
+    for entry in values:
+        if hasattr(entry, '__len__') and not isinstance(entry, (str, bytes)):
+            result.append(entry[0] if len(entry) > 0 else None)
+        else:
+            result.append(entry)
+    return result
+
+
 def _valid_call_number(value: Any) -> bool:
     """Identify real, non-negative FORMAT values (cyvcf2 uses negative values for missing)."""
     if value is None:
@@ -614,7 +633,7 @@ def extract_sample_calls(
     selected_samples: set[str],
 ) -> dict[str, SampleCallData]:
     """
-    Extract display-only AD/DP/GQ metrics for the selected samples from one biallelic VCF row.
+    Extract display-only AD/DP/GQ/CN metrics for the selected samples from one biallelic VCF row.
 
     Args:
         var (cyvcf2.Variant): the variant row
@@ -629,6 +648,7 @@ def extract_sample_calls(
     alt_depths = _call_metric_values(var, 'gt_alt_depths', sample_count)
     total_depths = _call_metric_values(var, 'gt_depths', sample_count)
     genotype_qualities = _call_metric_values(var, 'gt_quals', sample_count)
+    copy_numbers = _format_scalar_values(var, 'CN', sample_count)
 
     calls: dict[str, SampleCallData] = {}
     for index, sample in enumerate(samples):
@@ -646,8 +666,10 @@ def extract_sample_calls(
         dp = int(total_depth) if _valid_call_number(total_depth) else (sum(ad) if ad else None)
         genotype_quality = genotype_qualities[index]
         gq = int(genotype_quality) if _valid_call_number(genotype_quality) else None
+        copy_number = copy_numbers[index]
+        cn = int(copy_number) if _valid_call_number(copy_number) else None
 
-        calls[sample] = SampleCallData(ad=ad, dp=dp, gq=gq)
+        calls[sample] = SampleCallData(ad=ad, dp=dp, gq=gq, cn=cn)
 
     return calls
 
@@ -747,7 +769,12 @@ def create_small_variant(
     )
 
 
-def create_structural_variant(var: 'cyvcf2.Variant', samples: list[str], ped_samples: set[str]) -> StructuralVariant:
+def create_structural_variant(
+    var: 'cyvcf2.Variant',
+    samples: list[str],
+    ped_samples: set[str],
+    family_members_by_sample: dict[str, set[str]] | None = None,
+) -> StructuralVariant:
     """
     takes an SV and creates a Model from it
     far less complicated than the SmallVariant model
@@ -756,6 +783,7 @@ def create_structural_variant(var: 'cyvcf2.Variant', samples: list[str], ped_sam
         var ():
         samples ():
         ped_samples (set[str]): all sample IDs present in the Pedigree
+        family_members_by_sample (dict[str, set[str]] | None): sample ID to family member IDs
     """
 
     # variant link for SVs is the RSID value
@@ -778,12 +806,22 @@ def create_structural_variant(var: 'cyvcf2.Variant', samples: list[str], ped_sam
     for cat in boolean_categories:
         info[cat] = info.get(cat, 0) == 1
 
+    # Retain display-only call metrics (AD/DP/CN) for carriers and their family members (including WT relatives).
+    call_samples = carriers.het | carriers.hom
+    if family_members_by_sample:
+        expanded_samples: set[str] = set()
+        for sample in call_samples:
+            expanded_samples.update(family_members_by_sample.get(sample, {sample}))
+        call_samples = expanded_samples
+    sample_calls = extract_sample_calls(var=var, samples=samples, selected_samples=call_samples)
+
     return StructuralVariant(
         coordinates=coordinates,
         info=info,
         het_samples=carriers.het,
         hom_samples=carriers.hom,
         boolean_categories=boolean_categories,
+        sample_calls=sample_calls,
     )
 
 
@@ -881,7 +919,12 @@ def gather_gene_dict_from_contig(
         sv_samples = variant_sources['sv'].samples
         structural_variants = 0
         for variant in variant_sources['sv'](contig):
-            structural_variant = create_structural_variant(var=variant, samples=sv_samples, ped_samples=ped_samples)
+            structural_variant = create_structural_variant(
+                var=variant,
+                samples=sv_samples,
+                ped_samples=ped_samples,
+                family_members_by_sample=family_members_by_sample,
+            )
             structural_variants += 1
             contig_dict[structural_variant.info['gene_id']].append(structural_variant)
         logger.info(f'Contig {contig} contained {structural_variants} SVs')

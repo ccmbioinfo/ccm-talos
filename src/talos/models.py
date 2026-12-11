@@ -250,12 +250,13 @@ class VariantCommon(BaseModel):
 
 
 class SampleCallData(BaseModel):
-    """Per-sample call metrics retained for display alongside reportable small variants."""
+    """Per-sample call metrics retained for display alongside reportable small and structural variants."""
 
     # [ref depth, alt depth]
     ad: list[int] | None = None
     dp: int | None = None
     gq: int | None = None
+    cn: int | None = None
 
 
 class SmallVariant(VariantCommon):
@@ -357,6 +358,9 @@ class SmallVariant(VariantCommon):
 class StructuralVariant(VariantCommon):
     """Placeholder for any methods/data specific to Structural Variants."""
 
+    # display-only call metrics (AD/DP/CN) for carriers and their family members (including WT relatives)
+    sample_calls: dict[str, SampleCallData] = Field(default_factory=dict, exclude=True)
+
 
 class ShortTandemRepeat(VariantCommon):
     """Sub-class designed to parse STR VCFs into a suitable common format."""
@@ -400,7 +404,7 @@ class ReportVariant(BaseModel):
     flags: set[str] = Field(default_factory=set)
     gene: str = Field(default_factory=str)
     genotypes: dict[str, str] = Field(default_factory=dict)
-    # AD/DP/GQ for each family member in `genotypes`, small variants only
+    # AD/DP/GQ/CN for each family member in `genotypes` (small and structural variants)
     sample_calls: dict[str, SampleCallData] = Field(default_factory=dict)
     labels: set[str] = Field(default_factory=set)
     panels: ReportPanel = Field(default_factory=ReportPanel)
@@ -439,7 +443,7 @@ class ReportVariant(BaseModel):
     @model_validator(mode='after')
     def populate_family_sample_calls(self) -> 'ReportVariant':
         """Copy the transient per-sample call metrics for this family into the serialised result."""
-        if not self.sample_calls and isinstance(self.var_data, SmallVariant):
+        if not self.sample_calls and isinstance(self.var_data, (SmallVariant, StructuralVariant)):
             self.sample_calls = {
                 sample: self.var_data.sample_calls[sample]
                 for sample in self.genotypes
