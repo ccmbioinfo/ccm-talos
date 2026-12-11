@@ -35,8 +35,7 @@ from talos.models import (
     StrDetail,
     StructuralVariant,
 )
-from talos.omim_panel import OMIM_CONFIDENCE
-from talos.static_values import get_evidence_date
+from talos.static_values import get_granular_date
 from talos.utils import read_json_from_path
 
 JINJA_TEMPLATE_DIR = Path(__file__).absolute().parent / 'templates'
@@ -51,21 +50,24 @@ KNOWN_YEAR_PREFIX = re.compile(r'\d{2}\D')
 CDNA_SQUASH = re.compile(r'(?P<type>ins|del)(?P<bases>[ACGT]+)$')
 MEAN_SLASH_SAMPLE = 'Mean/sample'
 
-# reactive to different versions of gnomAD
-GNOMAD_POP = config_retrieve(['RunHailFilteringSv', 'gnomad_population'], 'gnomad_v4.1')
-
 # emoji source https://tools.picsart.com/text/emojis/
-CONFIDENCE_EMOJI: dict[int, str] = {4: '🟣', 3: '🟢', 2: '🟡', 1: '🔴'}
-
-# Show the highest applicable PanelApp classification, followed by the separate OMIM source marker.
-PANELAPP_DISPLAY_PRIORITY = (3, 2, 1)
+CONFIDENCE_EMOJI: dict[int, str] = {3: '🟢', 2: '🟡', 1: '🔴'}
 REASON_EMOJIS = {
     'new': '➕',  # noqa: RUF001
     'clinvar': '💫',
     'pheno': '🎯',
     'green': '🚦',
 }
-GNOMAD_SV_KEY = f'{GNOMAD_POP}_sv_svid'
+
+# the labelled SV VCF's gnomAD SV ID (run_sv_filtering writes gnomad_sv_ID; INFO keys are lowercased on read)
+GNOMAD_SV_KEY = 'gnomad_sv_id'
+# SVAFotate IDs look like gnomAD-SV_v3_DEL_chr1_143f6519; the gnomAD browser wants DEL_chr1_143f6519
+GNOMAD_SV_ID_PREFIX = re.compile(r'^gnomAD-SV_v\d+_')
+
+
+def gnomad_sv_browser_id(svid: str) -> str:
+    """The gnomAD browser's ID for an SVAFotate gnomAD SV ID: gnomAD-SV_v3_DEL_chr1_143f6519 -> DEL_chr1_143f6519"""
+    return GNOMAD_SV_ID_PREFIX.sub('', svid)
 
 
 def parse_ids_from_file(ext_id_file: str | None) -> dict[str, str] | None:
@@ -246,13 +248,6 @@ class HTMLBuilder:
 
         self.metadata = results_dict.metadata
         self.panel_names = {panel.name for panel in self.metadata.panels.values()}
-
-        # the evidence date of the run that produced these results - "new"/"updated" are judged against this rather than
-        # today, so rebuilding a report later, or HPOFlagging finishing after midnight, doesn't change the outcome
-        self.run_date: str = (
-            self.metadata.evidence_date or (self.metadata.run_datetime or '')[:10] or get_evidence_date()
-        )
-        logger.info(f'Judging new and updated candidates against run date {self.run_date}')
 
         # Process samples and variants
         self.samples: list[Sample] = []
@@ -470,6 +465,12 @@ class Sample:
         ]
 
         # Pre-serialize complex nested objects for Jinja2
+        self.panel_details_json = (
+            {str(pid): panel.model_dump(mode='json') for pid, panel in self.panel_details.items()}
+            if hasattr(self, 'panel_details') and self.panel_details
+            else {}
+        )
+
         self.family_members_json = (
             {member_id: member.model_dump(mode='json') for member_id, member in self.family_members.items()}
             if hasattr(self, 'family_members') and self.family_members
@@ -590,7 +591,8 @@ class Variant:
 
             return f'{self.ref}->{self.alt}'
         if isinstance(self.var_data, StructuralVariant):
-            return f'{self.var_data.info["svtype"]} {self.var_data.info["svlen"]}bp'
+            info = self.var_data.info
+            return f'{info["svtype"]} {info["svlen"]}bp' if 'svlen' in info else info['svtype']
 
         if isinstance(self.var_data, ShortTandemRepeat):
             locus = self.var_data.locus or self.var_data.info.get('locus')
@@ -608,13 +610,11 @@ class Variant:
         self.alt = report_variant.var_data.coordinates.alt
         self.change = self.get_var_change()
         self.categories = report_variant.categories
+        # date-related attributes
         self.first_tagged: str = report_variant.first_tagged
         self.evidence_updated: str = report_variant.evidence_last_updated
-        # 'new', 'updated' or 'unchanged', plus the emojis explaining any update
-        self.candidate_status, self.new_emojis = self.assign_candidate_status(
-            vardata=report_variant,
-            run_date=html_builder.run_date,
-        )
+        self.new_emojis: list[str] = self.assign_new_emojis(vardata=report_variant)
+
         self.support_vars = report_variant.support_vars
         self.warning_flags = report_variant.flags
         # these are the panel IDs which are matched based on HPO matching in PanelApp
@@ -629,9 +629,6 @@ class Variant:
 
         self.reasons = report_variant.reasons
         self.genotypes = report_variant.genotypes
-        # per-family-member AD/DP/GQ (small variants only; empty for older results), and the proband's own call
-        self.sample_calls = report_variant.sample_calls
-        self.proband_call = self.sample_calls.get(report_variant.sample)
         self.ext_labels = ext_labels
         # add the phenotype match date and HPO term id/labels
         self.phenotype_match_date = report_variant.date_of_phenotype_match
@@ -647,13 +644,9 @@ class Variant:
         applied_panel_ids = match_ids | {html_builder.base_panel}
 
         self.max_confidence: int = report_variant.max_confidence
-        candidate_panel_ids: set[int] = set()
-        derived_panel_categories: set[int] = set()
 
         # List of (gene_id, symbol, panel_confidence_tooltip_html)
         self.genes: list[tuple[str, str, str]] = []
-        # OMIM-only genes should not link to a potentially nonexistent PanelApp entity page.
-        self.panelapp_linked_genes: set[str] = set()
         # STRs are rated separately to their gene in PanelApp, so use the STR-specific panel confidences
         is_str = isinstance(self.var_data, ShortTandemRepeat)
         for gene_id in report_variant.gene.split(','):
@@ -664,7 +657,7 @@ class Variant:
                 gene_panelapp_entry = html_builder.panelapp.regions[gene_id]
                 # carried in the variant data, for display in the expanded row details
                 self.var_data.info['panelapp_region'] = gene_panelapp_entry.model_dump(mode='json')
-                # observed overlap, calculated as in RunHailFilteringSv
+                # observed overlap, calculated as in run_sv_filtering
                 cnv_start, cnv_end = self.var_data.coordinates.pos, int(self.var_data.info['end'])
                 region = gene_panelapp_entry
                 overlap = min(cnv_end, region.end) - max(cnv_start, region.start)
@@ -675,17 +668,11 @@ class Variant:
             else:
                 gene_panelapp_entry = html_builder.panelapp.genes.get(gene_id, GeneDetail(symbol=gene_id))
             tooltip_parts = []
-            has_non_omim_panel = False
             for panel_id, confidence in sorted(gene_panelapp_entry.panel_confidences.items()):
                 if panel_id not in applied_panel_ids:
                     continue
-                candidate_panel_ids.add(panel_id)
-                if confidence > 0:
-                    derived_panel_categories.add(confidence)
                 panel_name = html_builder.panelapp.metadata.get(panel_id, PanelShort(id=panel_id)).name or str(panel_id)
                 tooltip_parts.append(f'{CONFIDENCE_EMOJI.get(confidence, "⚪")} {panel_name}')
-                if confidence != OMIM_CONFIDENCE:
-                    has_non_omim_panel = True
             # region names double as PanelApp entity names, so the entity link still works
             symbol = (
                 gene_panelapp_entry.name
@@ -693,8 +680,6 @@ class Variant:
                 else gene_panelapp_entry.symbol
             )
             self.genes.append((gene_id, symbol, '<br>'.join(tooltip_parts)))
-            if has_non_omim_panel:
-                self.panelapp_linked_genes.add(gene_id)
 
             # is this a new gene? STR and region green dates aren't currently parsed from PanelApp activity
             new_panels = gene_panelapp_entry.new if isinstance(gene_panelapp_entry, GeneDetail) else set()
@@ -703,30 +688,8 @@ class Variant:
                 self.new_in_base_panel = True
 
             # now draw the rest of the owl
-            self.new_panels.update(
-                {
-                    f'{html_builder.panelapp.metadata[pid]}({pid})'
-                    for pid in new_panels.intersection(match_ids)
-                    if pid in html_builder.panelapp.metadata
-                },
-            )
-
-        # New results carry the exact current-run set. Derive it for older JSON files that predate the field.
-        self.panel_categories: set[int] = set(report_variant.panel_categories) or derived_panel_categories or {0}
-        highest_panelapp = next(
-            (category for category in PANELAPP_DISPLAY_PRIORITY if category in self.panel_categories),
-            None,
-        )
-        self.display_confidences = ([highest_panelapp] if highest_panelapp is not None else []) + (
-            [OMIM_CONFIDENCE] if OMIM_CONFIDENCE in self.panel_categories else []
-        )
-        if not self.display_confidences:
-            self.display_confidences = [0]
-        self.panel_details_json = {
-            str(panel_id): html_builder.panelapp.metadata[panel_id].model_dump(mode='json')
-            for panel_id in sorted(candidate_panel_ids)
-            if panel_id in html_builder.panelapp.metadata
-        }
+            names = report_variant.panels.matched | report_variant.panels.forced
+            self.new_panels.update({f'{names[pid]}({pid})' for pid in new_panels.intersection(match_ids)})
 
         # Summaries CSQ strings
         if isinstance(self.var_data, SmallVariant):
@@ -745,13 +708,11 @@ class Variant:
 
         self.var_data.info['alpha_missense_max'] = max(am_scores) if am_scores else 'missing'
 
-        # this is the weird gnomad callset ID
-        if (
-            isinstance(self.var_data, StructuralVariant)
-            and GNOMAD_SV_KEY in self.var_data.info
-            and isinstance(self.var_data.info[GNOMAD_SV_KEY], str)
+        # the gnomAD browser's SV ID, used to build the link
+        if isinstance(self.var_data, StructuralVariant) and isinstance(
+            svid := self.var_data.info.get(GNOMAD_SV_KEY), str
         ):
-            self.var_data.info['gnomad_key'] = self.var_data.info[GNOMAD_SV_KEY].split('v2.1_')[-1]  # type: ignore[union-attr]
+            self.var_data.info['gnomad_key'] = gnomad_sv_browser_id(svid)
 
         # get the variant-level hyperlink
         if html_builder.link_engine:
@@ -765,9 +726,6 @@ class Variant:
 
         # Pre-serialize other potentially complex objects
         self.genotypes_json = dict(self.genotypes) if hasattr(self, 'genotypes') else {}
-        self.sample_calls_json = {
-            sample_id: call.model_dump(mode='json') for sample_id, call in self.sample_calls.items()
-        }
         self.support_vars_json = []
         if hasattr(self, 'support_vars') and self.support_vars:
             for var_string in self.support_vars:
@@ -822,35 +780,28 @@ class Variant:
         return mane_consequences, mane_hgvsps
 
     @staticmethod
-    def assign_candidate_status(vardata: ReportVariant, run_date: str) -> tuple[str, list[str]]:
-        """
-        Classify this candidate relative to the run which produced it, and pick the emojis explaining any update.
-
-        Returns:
-            ('new' | 'updated' | 'unchanged', list of emojis)
-            new: every category was first seen in this run (incl. new samples and runs without history)
-            updated: seen before, and one or more emoji reasons apply this run
-        """
-        if not vardata.categories:
-            return 'unchanged', []
-
-        category_dates = vardata.categories.values()
-
-        # a new candidate needs no emojis
-        if min(category_dates) >= run_date:
-            return 'new', []
-
+    def assign_new_emojis(vardata: ReportVariant) -> list[str]:
+        """Create the list of emojis to display, indicating a reason to review."""
         display_emojis: list[str] = []
+
+        max_cat_date = max(vardata.categories.values())
+        min_cat_date = min(vardata.categories.values())
+        todays_date = get_granular_date()
+
+        # this is a new variant, no need for emojis
+        if max_cat_date == todays_date == min_cat_date:
+            return display_emojis
+
         if vardata.confidence_increase:
             display_emojis.append(REASON_EMOJIS['green'])
-        if vardata.date_of_phenotype_match and vardata.date_of_phenotype_match >= run_date:
+        if vardata.date_of_phenotype_match == todays_date:
             display_emojis.append(REASON_EMOJIS['pheno'])
-        if max(category_dates) >= run_date:
+        if max_cat_date == todays_date:
             display_emojis.append(REASON_EMOJIS['new'])
         if vardata.clinvar_increase:
             display_emojis.append(REASON_EMOJIS['clinvar'])
 
-        return ('updated' if display_emojis else 'unchanged'), display_emojis
+        return display_emojis
 
 
 def cli_main():

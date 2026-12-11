@@ -100,6 +100,7 @@
                         <i class="bi bi-star-fill text-primary"></i>
                         Genes that have recently been added to a panel matched to this patient’s HPO terms.
                         </p>
+                        <br>
 
                         <h5>ClinvArbitration</h5>
                         <p class="mb-2">
@@ -107,6 +108,8 @@
                         <a href="https://github.com/populationgenomics/ClinvArbitration" target="_blank">ClinvArbitration</a>.
                         The tool favours clear assignment of pathogenic or benign ratings rather than defaulting to ‘conflicting’.
                         </p>
+                        <br>
+
                         <h5>Flags</h5>
                         <p class="mb-1">
                             <span class="badge text-bg-warning">AB Ratio</span>  allele balance falls outside the expected ranges (≤0.15 overall, outside 0.25–0.75 for hets, or ≤0.85 for homs)
@@ -120,33 +123,20 @@
                         <p class="mb-1">
                             <span class="badge text-bg-warning">Affected female with heterozygous variant in XLR gene</span> for females, we evaluate biallelic genes under a pseudo-dominant model, to detect plausible variants in the event of skewed x-inactivation.
                         </p>
+                        <br>
 
                         <h5>Confidence</h5>
                         <p class="mb-1">
-                            Talos can include non-green PanelApp genes, depending on configuration. OMIM is shown as
-                            confidence 4 for report filtering, but represents an OMIM source match rather than a
-                            higher PanelApp confidence.
+                            Talos can include non-green PanelApp genes, depending on configuration.
                             See <a href="https://panelapp-aus.org/#!Guidelines" target="_blank">PanelApp Guidelines</a> for the full meaning of each confidence level.
                         </p>
                         <p class="mb-1">
-                            Hovering over a gene symbol shows the applied panels that contain that candidate gene,
-                            with the RAG confidence or purple OMIM source marker for the gene on each panel.
+                            Hovering over a gene symbol shows all panels that match this participant, with the RAG confidence for the gene on each panel.
                         </p>
                         <p class="mb-0">
-                            The markers next to the gene symbol show the highest available PanelApp classification
-                            (Green, Amber, then Red) and, when applicable, a separate purple OMIM marker beside it.
-                            Mixed-source results belong to every applicable filter, so they remain visible when either
-                            their PanelApp classification or OMIM is selected.
+                            The coloured button next to the gene symbol shows the highest confidence level across matched panels, and can be filtered using the checkboxes above the table.
                         </p>
-
-                        <h5>Local prediction resources</h5>
-                        <p class="mb-0">
-                            When configured, all available SpliceAI2 and AlphaGenome scores are retained for lookup
-                            and reporting. Supporting evidence uses the configured thresholds (defaults: SpliceAI2
-                            summary &gt; 0.1 and AlphaGenome AVI PHRED ≥ 40). Scores that do not pass those thresholds
-                            do not add a supporting category, but remain visible for candidates selected through
-                            other evidence.
-                        </p>
+                        <br>
 
                         <h5>Evidence Updates</h5>
                         <p class="mb-1">
@@ -161,16 +151,6 @@
     🚦 - Newly Green in PanelApp
                             </pre>
                         </p>
-                        <p class="mb-1">
-                            The <b>Candidates</b> filter uses the same information, relative to the run that produced this report:
-                        </p>
-                        <ul class="mb-0">
-                            <li><b>New</b> - first found in this run. This includes every candidate for a participant new to this run, or for a run with no previous results.</li>
-                            <li><b>Updated</b> - found in a previous run, and showing at least one of the emojis above.</li>
-                        </ul>
-                        <p class="mb-0">
-                            A candidate is only new or updated in the run where that change happened. On the next run it is no longer shown as new or updated unless its evidence changes again.
-                        </p>
                     </div>
                 </div>
 
@@ -184,15 +164,7 @@
                         </select>
                     </div>
                     <div>
-                        <label for="candidate-status-filter" class="form-label">Candidates</label>
-                        <select id="candidate-status-filter" class="form-select form-select-sm" style="max-width: 260px;">
-                            <option value="all" selected>All Candidates</option>
-                            <option value="new_or_updated">New or Updated Candidates</option>
-                            <option value="new">New Candidates</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="form-label">Panel confidence / source</label>
+                        <label class="form-label">Panel confidence</label>
                         <div>
                             <div class="form-check form-check-inline">
                                 <input class="form-check-input conf-filter" type="checkbox" id="conf-3" value="3" checked>
@@ -207,10 +179,6 @@
                             <div class="form-check form-check-inline">
                                 <input class="form-check-input conf-filter" type="checkbox" id="conf-1" value="1">
                                 <label class="form-check-label" for="conf-1">🔴 Red</label>
-                            </div>
-                            <div class="form-check form-check-inline">
-                                <input class="form-check-input conf-filter" type="checkbox" id="conf-4" value="4" checked>
-                                <label class="form-check-label" for="conf-4">🟣 OMIM</label>
                             </div>
                             <div class="form-check form-check-inline">
                                 <input class="form-check-input conf-filter" type="checkbox" id="conf-0" value="0">
@@ -369,40 +337,6 @@
                    '&hg=38&distance=' + distance + '&mask=' + mask + '&precomputed=0';
         }
 
-        // Numeric score/distance, or null when missing. echtvar's missing marker (-2147483648) reaches the VCF
-        // rounded to about -2147480064, so treat anything at or below -1e9 as missing.
-        function scoreOrNull(value) {
-            if (value === undefined || value === null || value === 'missing' || value === '.') {
-                return null;
-            }
-            var number = parseFloat(value);
-            return (isNaN(number) || number <= -1e9) ? null : number;
-        }
-
-        // the SpliceAI2 component(s) matching the summary score, e.g. "donor loss, +4 bp"
-        function spliceAi2Details(info, summaryScore) {
-            if (!(summaryScore > 0)) {
-                return '';
-            }
-            var components = [
-                ['donor gain', 'spliceai2_donor_gain_score', 'spliceai2_donor_gain_distance'],
-                ['donor loss', 'spliceai2_donor_loss_score', 'spliceai2_donor_loss_distance'],
-                ['acceptor gain', 'spliceai2_acceptor_gain_score', 'spliceai2_acceptor_gain_distance'],
-                ['acceptor loss', 'spliceai2_acceptor_loss_score', 'spliceai2_acceptor_loss_distance']
-            ];
-            return components.filter(function(component) {
-                var componentScore = scoreOrNull(info[component[1]]);
-                return componentScore !== null && Math.abs(componentScore - summaryScore) <= 0.000001;
-            }).map(function(component) {
-                var distance = scoreOrNull(info[component[2]]);
-                if (distance === null) {
-                    return component[0];
-                }
-                distance = Math.round(distance);
-                return component[0] + ', ' + (distance >= 0 ? '+' : '') + distance + ' bp';
-            }).join('; ');
-        }
-
         function omimGeneUrl(symbol) {
             return 'https://www.omim.org/search?index=entry&start=1&search=' +
                    encodeURIComponent(symbol) + '&field=approved_gene_symbol';
@@ -503,38 +437,6 @@
             return true;
         });
 
-        var candidateStatusFilter = $('#candidate-status-filter');
-
-        $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
-            if (settings.nTable !== $('#variant-table')[0]) {
-                return true;
-            }
-
-            var filterValue = candidateStatusFilter.val();
-            if (!filterValue || filterValue === 'all') {
-                return true;
-            }
-
-            var aoData = settings.aoData[dataIndex];
-            var rowNode = aoData && aoData.nTr;
-            if (!rowNode) {
-                return true;
-            }
-
-            // 'new', 'updated' or 'unchanged' - see Variant.assign_candidate_status
-            var status = rowNode.getAttribute('data-candidate-status') || 'unchanged';
-
-            if (filterValue === 'new') {
-                return status === 'new';
-            }
-
-            if (filterValue === 'new_or_updated') {
-                return status === 'new' || status === 'updated';
-            }
-
-            return true;
-        });
-
         $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
             if (settings.nTable !== $('#variant-table')[0]) {
                 return true;
@@ -544,7 +446,7 @@
                 return this.value;
             }).get();
 
-            if (checkedValues.length === $('.conf-filter').length) {
+            if (checkedValues.length === 4) {
                 return true;
             }
 
@@ -554,10 +456,8 @@
                 return true;
             }
 
-            var panelCategories = (rowNode.getAttribute('data-panel-categories') || '0').split(',');
-            return panelCategories.some(function(category) {
-                return checkedValues.indexOf(category) !== -1;
-            });
+            var conf = rowNode.getAttribute('data-max-confidence') || '0';
+            return checkedValues.indexOf(conf) !== -1;
         });
 
         function formatChildRow(rowData) {
@@ -567,7 +467,6 @@
             var panelDetails = rowData.panelDetails || {};
             var familyMembers = rowData.familyMembers || {};
             var familyDisplay = rowData.familyDisplay || {};
-            var sampleCalls = rowData.sampleCalls || {};
             var supportVars = rowData.supportVars || [];
         var transcriptConsequences = rowData.transcriptConsequences || [];
 
@@ -651,12 +550,12 @@
                     }
                     html += 'gnomAD 4.1: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(gnomadId) + '?dataset=gnomad_r4" target="_blank"> AC:' + escapeHtml(String(variantData.info.gnomad_ac)) + ' AF: ' + escapeHtml(String(gnomadAf)) + '</a>';
                 } else if (rowData.variantType === 'StructuralVariant' && variantData.info.gnomad_key) {
-                    var svAfVal = variantData.info['gnomad_v2.1_sv_af'];
+                    var svAfVal = variantData.info.gnomad_sv_af;
                     var svAf = 'N/A';
                     if (svAfVal !== undefined && svAfVal !== null && !isNaN(parseFloat(svAfVal))) {
                         svAf = parseFloat(svAfVal).toFixed(5);
                     }
-                    html += 'gnomAD v2.1: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(String(variantData.info.gnomad_key)) + '?dataset=gnomad_sv_r2_1" target="_blank">' + escapeHtml(String(svAf)) + '</a>';
+                    html += 'gnomAD 4.1 SV: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(String(variantData.info.gnomad_key)) + '?dataset=gnomad_sv_r4" target="_blank">AF: ' + escapeHtml(String(svAf)) + '</a>';
                 }
             }
             html += '</dd>';
@@ -666,29 +565,17 @@
                 if (variantData.info.alpha_missense_max && variantData.info.alpha_missense_max !== 'missing') {
                     html += 'AlphaMissense: ' + parseFloat(variantData.info.alpha_missense_max).toFixed(2) + '<br>';
                 }
-                // missing scores are hidden, as for AlphaMissense
-                var aviScore = scoreOrNull(variantData.info.avi_score);
-                if (aviScore !== null) {
-                    html += 'AlphaGenome AVI PHRED: ' + aviScore.toFixed(2) + '<br>';
+                if (variantData.info.avi_phred !== undefined && variantData.info.avi_phred !== null && variantData.info.avi_phred !== 'missing') {
+                    html += 'AG AVI (PHRED): ' + parseFloat(variantData.info.avi_phred).toFixed(2) + '<br>';
                 }
-                var spliceAiScore = scoreOrNull(variantData.info.splice_ai_delta);
-                if (spliceAiScore !== null) {
+                if (variantData.info.spliceai2_summary_score) {
                     var variantRef = {
                         chrom: rowData.variantCoords.split(':')[0],
                         pos: rowData.variantCoords.split(':')[1],
                         ref: variantData.coordinates ? variantData.coordinates.ref : '',
                         alt: variantData.coordinates ? variantData.coordinates.alt : ''
                     };
-                    var isSpliceAi2 = variantData.info.spliceai2_summary_score !== undefined;
-                    html += (isSpliceAi2 ? 'SpliceAI2 summary' : 'SpliceAI') + ': <a href="' + spliceAiUrl(variantRef) + '" target="_blank">' + spliceAiScore.toFixed(2) + '</a>';
-                    var spliceAiDetails = isSpliceAi2 ? spliceAi2Details(variantData.info, scoreOrNull(variantData.info.spliceai2_summary_score)) : '';
-                    if (!isSpliceAi2 && variantData.info.splice_ai_csq && !['missing', 'No_consequence'].includes(variantData.info.splice_ai_csq)) {
-                        spliceAiDetails = variantData.info.splice_ai_csq;
-                    }
-                    if (spliceAiDetails) {
-                        html += ' (' + escapeHtml(spliceAiDetails) + ')';
-                    }
-                    html += '<br>';
+                    html += 'SpliceAI2: <a href="' + spliceAiUrl(variantRef) + '" target="_blank">' + parseFloat(variantData.info.spliceai2_summary_score).toFixed(2) + '</a>';
                 }
                 html += '</dd>';
 
@@ -818,17 +705,7 @@
                     var sex = member.sex && member.sex.value ? member.sex.value : member.sex;
                     var affected = member.affected;
                     html += pedSymbol(sex, affected) + ' ';
-                    html += escapeHtml(familyDisplay[sampleId]) + ' - ' + escapeHtml(genotypes[sampleId]);
-                    var call = sampleCalls[sampleId];
-                    if (call) {
-                        var callDetails = [
-                            'AD: ' + (Array.isArray(call.ad) ? call.ad.join(',') : 'NA'),
-                            'DP: ' + (call.dp !== undefined && call.dp !== null ? String(call.dp) : 'NA'),
-                            'GQ: ' + (call.gq !== undefined && call.gq !== null ? String(call.gq) : 'NA')
-                        ];
-                        html += ' | ' + escapeHtml(callDetails.join(' | '));
-                    }
-                    html += '<br>';
+                    html += escapeHtml(familyDisplay[sampleId]) + ' - ' + escapeHtml(genotypes[sampleId]) + '<br>';
                 }
             });
             html += '</dd>';
@@ -976,7 +853,6 @@
                     genes: tr.attr('data-genes') || '',
                     variantData: parseDataAttribute(tr, 'data-variant-data', {}),
                     genotypes: parseDataAttribute(tr, 'data-genotypes', {}),
-                    sampleCalls: parseDataAttribute(tr, 'data-sample-calls', {}),
                     phenotypes: parseDataAttribute(tr, 'data-phenotypes', []),
                     panelDetails: parseDataAttribute(tr, 'data-panel-details', {}),
                     familyMembers: parseDataAttribute(tr, 'data-family-members', {}),
@@ -992,10 +868,6 @@
         });
 
         phenotypeFilter.on('change', function () {
-            table.draw();
-        });
-
-        candidateStatusFilter.on('change', function () {
             table.draw();
         });
 

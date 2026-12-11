@@ -15,7 +15,7 @@ from datetime import datetime
 from functools import cache
 from itertools import chain, combinations, combinations_with_replacement, islice
 from random import choices
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx
 from cloudpathlib.anypath import to_anypath
@@ -25,8 +25,6 @@ from mendelbrot.pedigree_parser import PedigreeParser
 from numpy import isnan
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
-import hail as hl
-
 from talos.config import config_retrieve
 from talos.models import (
     VARIANT_MODELS,
@@ -35,15 +33,14 @@ from talos.models import (
     PanelApp,
     ReportVariant,
     ResultData,
-    SampleCallData,
     ShortTandemRepeat,
     SmallVariant,
     StructuralVariant,
     lift_up_model_version,
     translate_category,
 )
-from talos.omim_panel import OMIM_CONFIDENCE
-from talos.static_values import get_evidence_date
+from talos.static_values import get_granular_date
+from talos.vcf_streaming import normalise_chrom
 
 if TYPE_CHECKING:
     import cyvcf2
@@ -59,9 +56,22 @@ THREE = 3
 
 # in cyVCF2, these ints represent HOMREF, and UNKNOWN
 BAD_GENOTYPES: set[int] = {HOMREF, UNKNOWN}
+
+
+class Carriers(NamedTuple):
+    """Samples with a call on a single variant; indices are positions in the VCF sample list."""
+
+    het: set[str]
+    hom: set[str]
+    indices: list[int]
+
+
 PHASE_SET_DEFAULT = -2147483648
-NON_HOM_CHROM = ['X', 'Y', 'MT', 'M']
+# no comp-hets on Y or mito: hemizygous/haploid. X is handled per sample - female pairs are kept, male pairs skipped
+NO_COMP_HET_CHROMS = {'Y', 'MT', 'M'}
 X_CHROMOSOME = {'X'}
+# the mito contig name, as returned by vcf_streaming.normalise_chrom
+MITO_CHROM = 'M'
 
 TIMEZONE = zoneinfo.ZoneInfo('Australia/Brisbane')
 TODAY = datetime.now(tz=TIMEZONE).strftime('%Y-%m-%d_%H:%M')
@@ -89,13 +99,6 @@ STR_RANGE = re.compile(r'min(?P<min>[0-9]+)max(?P<max>[0-9]+)$')
 
 # numerical confidence for a green Gene in PanelApp
 GREEN_CONFIDENCE = 3
-
-
-def panelapp_confidence(variant: ReportVariant) -> int:
-    """Return the PanelApp-only confidence, including compatibility with older result JSON."""
-    if variant.max_panelapp_confidence is not None:
-        return variant.max_panelapp_confidence
-    return variant.max_confidence if variant.max_confidence <= GREEN_CONFIDENCE else 0
 
 
 def parse_mane_json_to_dict(mane_json: str) -> dict:
@@ -156,12 +159,44 @@ def generator_chunks(generator, size):
         yield list(chain([first], islice(iterator, size - 1)))
 
 
+CATEGORY_PREFIXES = ('categoryboolean', 'categorysample', 'categorydetails')
+
+
+def category_name(key: str) -> str | None:
+    """The category name in a lower-cased INFO key (categorysampledenovo -> denovo), None if it isn't a category."""
+    for prefix in CATEGORY_PREFIXES:
+        if key.startswith(prefix):
+            return key.removeprefix(prefix)
+    return None
+
+
 @cache
 def get_categories_translated(conf_string: str = 'support_categories') -> set[str]:
     """One central method to parse categories from config."""
     support_categories = {word.lower() for word in config_retrieve(['ValidateMOI', conf_string], [])}
     support_categories.update({translate_category(x) for x in support_categories})
     return support_categories
+
+
+@cache
+def get_exomiser_rank_threshold() -> int:
+    """Config constant, resolved once - the raw lookup was previously repeated per variant."""
+    return config_retrieve(['ValidateMOI', 'exomiser_rank_threshold'], 2)
+
+
+@cache
+def get_de_novo_thresholds() -> tuple[int, float]:
+    """Config constants (min_alt_depth, min_child_ab), resolved once."""
+    return (
+        config_retrieve(['RunSmallFiltering', 'de_novo', 'min_alt_depth'], 5),
+        config_retrieve(['RunSmallFiltering', 'de_novo', 'min_child_ab'], 0.20),
+    )
+
+
+@cache
+def get_csq_string_fields() -> tuple[str, ...]:
+    """The configured BCSQ field names, resolved once."""
+    return tuple(config_retrieve(['RunSmallFiltering', 'csq_string']))
 
 
 @retry(
@@ -197,7 +232,11 @@ def get_json_response(url):
     raise ValueError('The JSON response could not be parsed successfully')
 
 
-def get_phase_data(samples: list[str], var: 'cyvcf2.Variant') -> dict[str, dict[int, str]]:
+def get_phase_data(
+    samples: list[str],
+    var: 'cyvcf2.Variant',
+    carrier_indices: list[int],
+) -> dict[str, dict[int, str]]:
     """
     read phase data from this variant
 
@@ -210,6 +249,8 @@ def get_phase_data(samples: list[str], var: 'cyvcf2.Variant') -> dict[str, dict[
     Args:
         samples (list[str]): all samples in the VCF
         var (cyvcf2.Variant):
+        carrier_indices (list[int]): positions of samples with a call - phase is only ever consulted
+            for carriers (comp-het pairing), so the cohort-wide arrays are read at these positions only
     """
 
     global PHASE_BROKEN
@@ -217,18 +258,21 @@ def get_phase_data(samples: list[str], var: 'cyvcf2.Variant') -> dict[str, dict[
     phased_dict: dict[str, dict[int, str]] = defaultdict(dict)
 
     # check we have relevant attributes in the variant format fields
-    if not any(x in var.FORMAT for x in ['PS', 'PGT', 'PID']):
+    if not (carrier_indices and any(x in var.FORMAT for x in ['PS', 'PGT', 'PID'])):
         return dict(phased_dict)
 
-    # first set the numpy.ndarray to be a list of ints
-    # then zip against ordered sample IDs
+    # read the cohort-wide arrays once, then index them at the carrier positions
     # this might need to store the exact genotype too
     # i.e. 0|1 and 1|0 can be in the same phase-set
     # but are un-phased variants
     try:
         if 'PS' in var.FORMAT:
-            phase_list = [int(phase_val[0]) for phase_val in var.format('PS')]
-            for sample, phase, genotype in zip(samples, phase_list, var.genotypes, strict=True):
+            phase_values = var.format('PS')
+            genotypes = var.genotypes
+            for index in carrier_indices:
+                sample = samples[index]
+                phase = int(phase_values[index][0])
+                genotype = genotypes[index]
                 # cyvcf2.Variant holds two ints, and a bool for biallelic calls
                 # but only one int and a bool for hemi
                 if len(genotype) == THREE:
@@ -251,12 +295,12 @@ def get_phase_data(samples: list[str], var: 'cyvcf2.Variant') -> dict[str, dict[
             logger.info('Failed to find PS phase attributes')
             try:
                 # retry using PGT & PID
-                for sample, phase_gt, phase_id in zip(
-                    samples,
-                    var.format('PGT'),
-                    var.format('PID'),
-                    strict=True,
-                ):
+                phase_gts = var.format('PGT')
+                phase_ids = var.format('PID')
+                for index in carrier_indices:
+                    sample = samples[index]
+                    phase_gt = phase_gts[index]
+                    phase_id = phase_ids[index]
                     if phase_gt != '.' and phase_id != '.':
                         phased_dict[sample][phase_id] = phase_gt
 
@@ -460,12 +504,11 @@ def organise_de_novo(info_dict: dict[str, Any], alt_depths: dict[str, int], ab_r
         ab_ratios: parsed {ID: float} dictionary of all sample AB ratios
     """
 
-    de_novo_min_alt = config_retrieve(['RunHailFiltering', 'de_novo', 'min_alt_depth'], 5)
-    de_novo_min_ab = config_retrieve(['RunHailFiltering', 'de_novo', 'min_child_ab'], 0.20)
-
     # no de novos, no problem
     if not info_dict.get('categorysampledenovo'):
         return
+
+    de_novo_min_alt, de_novo_min_ab = get_de_novo_thresholds()
 
     to_pop: list[str] = []
     for sample_id in info_dict['categorysampledenovo']:
@@ -486,7 +529,7 @@ def create_str_variant(
     """Takes a variant row from an STR 'joint-call', and parses into a Variant object."""
 
     ignored_categories = get_categories_translated('ignore_categories')
-    if 'categorybooleanstr' in ignored_categories:
+    if 'str' in ignored_categories:
         return None
 
     coordinates = Coordinates(chrom=var.CHROM.replace('chr', ''), pos=var.POS, ref='STR', alt=var.ID)
@@ -501,7 +544,8 @@ def create_str_variant(
     # shuffle the gene ID (ENSG) to match the location Hail classifiers put it
     info['gene_id'] = info.pop('gene')
 
-    het_samples, hom_samples = get_non_ref_samples(variant=var, samples=samples, ped_samples=ped_samples)
+    carriers = get_non_ref_samples(variant=var, samples=samples, ped_samples=ped_samples)
+    het_samples, hom_samples = carriers.het, carriers.hom
 
     # no samples with an STR call, reject the whole variant row
     if not (het_samples or hom_samples):
@@ -534,110 +578,34 @@ def create_str_variant(
     )
 
 
-def _call_metric_values(var: 'cyvcf2.Variant', attribute: str, sample_count: int) -> list[Any]:
-    """Return a cyvcf2 per-sample FORMAT metric, or all-missing values if the field is absent."""
-    try:
-        values = getattr(var, attribute)
-    except (AttributeError, KeyError, TypeError):
-        return [None] * sample_count
-    if values is None:
-        return [None] * sample_count
-    return list(values)
-
-
-def _valid_call_number(value: Any) -> bool:
-    """Identify real, non-negative FORMAT values (cyvcf2 uses negative values for missing)."""
-    if value is None:
-        return False
-    try:
-        return not isnan(value) and value >= 0
-    except TypeError:
-        return False
-
-
-def extract_sample_calls(
-    var: 'cyvcf2.Variant',
-    samples: list[str],
-    selected_samples: set[str],
-) -> dict[str, SampleCallData]:
-    """
-    Extract display-only AD/DP/GQ metrics for the selected samples from one biallelic VCF row.
-
-    Args:
-        var (cyvcf2.Variant): the variant row
-        samples (list[str]): all sample IDs in the VCF, in column order
-        selected_samples (set[str]): the samples to retain metrics for
-
-    Returns:
-        dict of sample ID to SampleCallData; missing FORMAT values are recorded as None
-    """
-    sample_count = len(samples)
-    ref_depths = _call_metric_values(var, 'gt_ref_depths', sample_count)
-    alt_depths = _call_metric_values(var, 'gt_alt_depths', sample_count)
-    total_depths = _call_metric_values(var, 'gt_depths', sample_count)
-    genotype_qualities = _call_metric_values(var, 'gt_quals', sample_count)
-
-    calls: dict[str, SampleCallData] = {}
-    for index, sample in enumerate(samples):
-        if sample not in selected_samples:
-            continue
-
-        ref_depth = ref_depths[index]
-        alt_depth = alt_depths[index]
-        ad = (
-            [int(ref_depth), int(alt_depth)]
-            if _valid_call_number(ref_depth) and _valid_call_number(alt_depth)
-            else None
-        )
-        total_depth = total_depths[index]
-        dp = int(total_depth) if _valid_call_number(total_depth) else (sum(ad) if ad else None)
-        genotype_quality = genotype_qualities[index]
-        gq = int(genotype_quality) if _valid_call_number(genotype_quality) else None
-
-        calls[sample] = SampleCallData(ad=ad, dp=dp, gq=gq)
-
-    return calls
-
-
 def create_small_variant(
     var: 'cyvcf2.Variant',
     samples: list[str],
     ped_samples: set[str],
-    family_members_by_sample: dict[str, set[str]] | None = None,
 ) -> SmallVariant | None:
     """Takes a small variant and creates a Model from it."""
 
     coordinates = Coordinates(chrom=var.CHROM.replace('chr', ''), pos=var.POS, ref=var.REF, alt=var.ALT[0])
     info: dict[str, Any] = {x.lower(): y for x, y in var.INFO} | {'var_link': coordinates.string_format}
 
-    het_samples, hom_samples = get_non_ref_samples(variant=var, samples=samples, ped_samples=ped_samples)
+    carriers = get_non_ref_samples(variant=var, samples=samples, ped_samples=ped_samples)
+    het_samples, hom_samples = carriers.het, carriers.hom
 
     # organise PM5
     organise_pm5(info)
 
     # organise the exomiser data, if present. By default, only retain the top 2 ranked results
-    organise_exomiser(
-        info,
-        rank_threshold=config_retrieve(
-            ['ValidateMOI', 'exomiser_rank_threshold'],
-            2,
-        ),
-    )
+    organise_exomiser(info, rank_threshold=get_exomiser_rank_threshold())
 
     # optionally - ignore some categories from this analysis. Super flexible, lower case and a translated version.
     ignored_categories = get_categories_translated('ignore_categories')
 
-    # set the class attributes - skipping over categories we've chosen to ignore
-    boolean_categories = [
-        key
-        for key in info
-        if key.startswith('categoryboolean') and key.replace('categoryboolean', '') not in ignored_categories
-    ]
-    sample_categories = [
-        key
-        for key in info
-        if key.startswith('categorysample') and key.replace('categorysample', '') not in ignored_categories
-    ]
+    # drop ignored categories before any are parsed. Left in place, an ignored categorysample value is never split
+    # from its raw string, and organise_de_novo would iterate that string's characters as sample IDs
+    info = {key: value for key, value in info.items() if category_name(key) not in ignored_categories}
+
+    boolean_categories = [key for key in info if key.startswith('categoryboolean')]
+    sample_categories = [key for key in info if key.startswith('categorysample')]
 
     # overwrite with true booleans
     for cat in boolean_categories:
@@ -652,21 +620,19 @@ def create_small_variant(
         elif isinstance(info[sam_cat], set):
             info[sam_cat] = list(info[sam_cat])
 
-    phased = get_phase_data(samples, var)
+    phased = get_phase_data(samples, var, carriers.indices)
 
     # only keep these where the sample has a variant - the majority of samples have empty data, and we don't use it
     # if we require depths/ratios/etc. for WT samples, revisit this
-    # hopefully a solution to the memory explosion in large cohorts
-    variant_samples = het_samples | hom_samples
-    depths: dict[str, int] = {
-        k: v for k, v in zip(samples, map(int, var.gt_depths), strict=True) if k in variant_samples
-    }
-    alt_depths: dict[str, int] = {
-        k: v for k, v in zip(samples, map(int, var.gt_alt_depths), strict=True) if k in variant_samples
-    }
-    ab_ratios: dict[str, float] = {
-        k: v for k, v in zip(samples, map(float, var.gt_alt_freqs), strict=True) if k in variant_samples
-    }
+    # slice the cohort-wide genotype arrays at the carrier positions instead of iterating every sample
+    carrier_names = [samples[index] for index in carriers.indices]
+    depths: dict[str, int] = dict(zip(carrier_names, var.gt_depths[carriers.indices].tolist(), strict=True))
+    alt_depths: dict[str, int] = dict(
+        zip(carrier_names, var.gt_alt_depths[carriers.indices].tolist(), strict=True),
+    )
+    ab_ratios: dict[str, float] = dict(
+        zip(carrier_names, var.gt_alt_freqs[carriers.indices].tolist(), strict=True),
+    )
 
     # requires use of AB ratios and alt depths, may preclude the use of this variant if no categories remain
     organise_de_novo(info, alt_depths, ab_ratios)
@@ -675,14 +641,6 @@ def create_small_variant(
     # this isn't a sample-specific check, just a check that there's anything left worth classifying on
     if not (any(info[cat] for cat in boolean_categories) or any(info[cat] for cat in sample_categories)):
         return None
-
-    # Retain display-only call metrics for carriers and their family members (so WT relatives can be shown too).
-    # Restricted to families containing a carrier.
-    call_samples = set(variant_samples)
-    if family_members_by_sample:
-        for sample in variant_samples:
-            call_samples.update(family_members_by_sample.get(sample, {sample}))
-    sample_calls = extract_sample_calls(var=var, samples=samples, selected_samples=call_samples)
 
     transcript_consequences = extract_csq(csq_contents=info.pop('csq', ''))
 
@@ -695,7 +653,6 @@ def create_small_variant(
         sample_categories=sample_categories,
         ignored_categories=ignored_categories,
         support_categories=get_categories_translated(),
-        sample_calls=sample_calls,
         phased=phased,
         alt_depths=alt_depths,
         depths=depths,
@@ -722,13 +679,11 @@ def create_structural_variant(var: 'cyvcf2.Variant', samples: list[str], ped_sam
     if all(attribute in info for attribute in ('chr2', 'end2')):
         info['svlen'] = f'{info["chr2"]}:{info["end2"]}'
 
-    coordinates = Coordinates(chrom=var.CHROM.replace('chr', ''), pos=var.POS, ref=var.ALT[0], alt=str(info['svlen']))
+    coordinates = Coordinates(
+        chrom=var.CHROM.replace('chr', ''), pos=var.POS, ref=var.ALT[0], alt=str(info.get('svlen', '.'))
+    )
 
-    het_samples, hom_samples = get_non_ref_samples(variant=var, samples=samples, ped_samples=ped_samples)
-
-    # region matches are recorded on every exploded row, only apply the category to the row for that region
-    if info['gene_id'] in info.get('categorydetailsregulatorycnv', 'missing').split('+'):
-        info['categorybooleanregulatorycnv'] = 1
+    carriers = get_non_ref_samples(variant=var, samples=samples, ped_samples=ped_samples)
 
     # set the class attributes
     boolean_categories = [key for key in info if key.startswith('categoryboolean')]
@@ -740,8 +695,8 @@ def create_structural_variant(var: 'cyvcf2.Variant', samples: list[str], ped_sam
     return StructuralVariant(
         coordinates=coordinates,
         info=info,
-        het_samples=het_samples,
-        hom_samples=hom_samples,
+        het_samples=carriers.het,
+        hom_samples=carriers.hom,
         boolean_categories=boolean_categories,
     )
 
@@ -757,11 +712,14 @@ def canonical_contigs_from_vcf(reader) -> set[str]:
     read the header fields from the VCF handle
     return a set of all 'canonical' contigs
 
+    chrM is deliberately excluded: mito variants only come from the dedicated mito VCF (gather_gene_dict_from_mito),
+    matching MakeScatterRegions, which drops chrM from the small-variant shards
+
     Args:
         reader (cyvcf2.VCFReader):
     """
 
-    # contig matching regex - remove all HLA/decoy/unknown
+    # contig matching regex - remove all HLA/decoy/unknown/mito
     contig_re = re.compile(r'^(chr)?[0-9XY]{1,2}$')
 
     return {
@@ -776,7 +734,6 @@ def gather_gene_dict_from_contig(
     variant_sources: dict[str, 'cyvcf2.VCFReader'],
     panelapp: PanelApp,
     ped_samples: set[str],
-    family_members_by_sample: dict[str, set[str]] | None = None,
 ) -> GeneDict:
     """
     takes a cyvcf2.VCFReader instance, and a specified chromosome
@@ -787,11 +744,10 @@ def gather_gene_dict_from_contig(
     Args:
         contig (): contig name from VCF header
         variant_sources (): dict mapping each variant type to a VCF reader instance
-                            known types: small, sv, mito (chrM only), str
+                            known types: small, sv, str. A 'mito' source is ignored here,
+                            see gather_gene_dict_from_mito
         panelapp (PanelApp): PanelApp details parsed for this run
         ped_samples (set[str]): set of samples present in the Pedigree
-        family_members_by_sample (dict): sample ID -> all sample IDs in that family, used to retain
-                                         AD/DP/GQ for relatives of carriers (for display only)
 
     Returns:
         A lookup in the form
@@ -817,14 +773,7 @@ def gather_gene_dict_from_contig(
     # iterate over all variants on this contig and store by unique key
     small_samples = variant_sources['small'].samples
     for variant in variant_sources['small'](contig):
-        if (
-            small_variant := create_small_variant(
-                var=variant,
-                samples=small_samples,
-                ped_samples=ped_samples,
-                family_members_by_sample=family_members_by_sample,
-            )
-        ) is None:
+        if (small_variant := create_small_variant(var=variant, samples=small_samples, ped_samples=ped_samples)) is None:
             continue
 
         if small_variant.coordinates.string_format in blacklist:
@@ -859,25 +808,45 @@ def gather_gene_dict_from_contig(
 
         logger.info(f'Contig {contig} contained {str_variants} STRs')
 
-    # special segment for mito data - if Mito is provided and chrM is being searched, provide variants
-    if contig == 'chrM' and variant_sources.get('mito'):
-        mito_samples = variant_sources['mito'].samples
-        mito_variants = 0
-        for variant in variant_sources['mito'](contig):
-            if mito_var := create_small_variant(
-                var=variant,
-                samples=mito_samples,
-                ped_samples=ped_samples,
-                family_members_by_sample=family_members_by_sample,
-            ):
-                mito_variants += 1
-                contig_dict[mito_var.info['gene_id']].append(mito_var)
-
-        logger.info(f'Mito VCF contained {mito_variants} variants')
-
     logger.info(f'Contig {contig} contained {contig_variants} variants, in {len(contig_dict)} genes')
 
     return contig_dict
+
+
+def gather_gene_dict_from_mito(mito_reader: 'cyvcf2.VCFReader', ped_samples: set[str]) -> GeneDict:
+    """
+    Read every variant in the labelled mito VCF into a gene lookup.
+
+    The whole file is streamed rather than fetched by contig name, so this doesn't depend on the mito contig being
+    declared in the small-variant VCF header, on how it's named (chrM/MT/M), or on an index
+
+    Args:
+        mito_reader (cyvcf2.VCFReader): the labelled mito VCF
+        ped_samples (set[str]): set of samples present in the Pedigree
+
+    Returns:
+        {gene: [var1, var2], ...}
+    """
+
+    mito_dict: GeneDict = defaultdict(list)
+    mito_samples = mito_reader.samples
+    mito_variants = 0
+    off_contig = 0
+    for variant in mito_reader:
+        if normalise_chrom(variant.CHROM) != MITO_CHROM:
+            off_contig += 1
+            continue
+
+        if mito_var := create_small_variant(var=variant, samples=mito_samples, ped_samples=ped_samples):
+            mito_variants += 1
+            mito_dict[mito_var.info['gene_id']].append(mito_var)
+
+    if off_contig:
+        logger.warning(f'Mito VCF contained {off_contig} non-mitochondrial records, ignored')
+
+    logger.info(f'Mito VCF contained {mito_variants} variants, in {len(mito_dict)} genes')
+
+    return mito_dict
 
 
 def read_json_from_path(read_path: str | None = None, default: Any = None, return_model: Any = None) -> Any:
@@ -919,16 +888,18 @@ def get_non_ref_samples(
     variant: 'cyvcf2.Variant',
     samples: list[str],
     ped_samples: set[str],
-) -> tuple[set[str], set[str]]:
+) -> Carriers:
     """
     For this variant, find all samples with a call. cyvcf2 uses 0,1,2,3==HOM_REF, HET, UNKNOWN, HOM_ALT.
-    Returns 2 sets of strings; het sample ID, hom sample IDs
+    Returns het sample IDs, hom sample IDs, and the carrier positions in the sample list - downstream
+    genotype-array reads (depths, ratios, phase) are restricted to those positions
     """
     het_samples = set()
     hom_samples = set()
+    indices: list[int] = []
 
     # this iteration is based on the cyvcf2 representations
-    for sam, genotype_int in zip(samples, variant.gt_types, strict=True):
+    for index, (sam, genotype_int) in enumerate(zip(samples, variant.gt_types, strict=True)):
         # remove any participants we don't have pedigree data for
         if sam not in ped_samples:
             continue
@@ -939,8 +910,9 @@ def get_non_ref_samples(
             het_samples.add(sam)
         if genotype_int == HOMALT:
             hom_samples.add(sam)
+        indices.append(index)
 
-    return het_samples, hom_samples
+    return Carriers(het=het_samples, hom=hom_samples, indices=indices)
 
 
 def extract_csq(csq_contents: str) -> list[dict]:
@@ -951,15 +923,16 @@ def extract_csq(csq_contents: str) -> list[dict]:
         return []
 
     # break mono-CSQ-string into components
-    csq_categories = config_retrieve(['RunHailFiltering', 'csq_string'])
+    csq_categories = get_csq_string_fields()
 
     # iterate over all consequences, and make each into a dict
     txc_dicts = [dict(zip(csq_categories, each_csq.split('|'), strict=True)) for each_csq in csq_contents.split(',')]
 
     # update this String to be either a float, or missing
+    # missing is '' not None: the SmallVariant model doesn't accept None, and mito consequences never carry a score
     for each_dict in txc_dicts:
         am_path = each_dict.get('am_pathogenicity')
-        each_dict['am_pathogenicity'] = float(am_path) if am_path else ''
+        each_dict['am_pathogenicity'] = float(am_path) if am_path else ''  # type: ignore[assignment]
 
         # update the BCFtools amino acid change with an HGVS reinterpretation
         csq_string = str(each_dict['consequence'])
@@ -991,7 +964,7 @@ def find_comp_hets(var_list: list[VARIANT_MODELS], pedigree: PedigreeParser) -> 
     for var_1, var_2 in combinations_with_replacement(var_list, 2):
         assert var_1.coordinates.chrom == var_2.coordinates.chrom
 
-        if (var_1.coordinates == var_2.coordinates) or var_1.coordinates.chrom in NON_HOM_CHROM:
+        if (var_1.coordinates == var_2.coordinates) or var_1.coordinates.chrom in NO_COMP_HET_CHROMS:
             continue
 
         # iterate over any samples with a het overlap
@@ -1042,21 +1015,18 @@ def annotate_variant_dates_using_prior_results(results: ResultData, previous_res
             continue
 
         # one variant can be reported once per MOI (e.g. X_Male and X_Dominant), so a coordinate can carry several
-        # results in either run - group both sides, never assume one result per variant
-        # CCM: group by (coordinate, gene), not coordinate alone. A multi-gene SV is reported once per gene, and each
-        # gene has its own history: a gene newly reported on an old SV is new, and each gene's PanelApp confidence is
-        # compared only with its own previous confidence
-        new_vars: dict[tuple[str, str], list[ReportVariant]] = defaultdict(list)
+        # results in either run - group both sides by coordinate, never assume one result per variant
+        new_vars: dict[str, list[ReportVariant]] = defaultdict(list)
         for new_var in content.variants:
-            new_vars[(new_var.var_data.coordinates.string_format, new_var.gene)].append(new_var)
+            new_vars[new_var.var_data.coordinates.string_format].append(new_var)
 
-        old_vars: dict[tuple[str, str], list[ReportVariant]] = defaultdict(list)
+        old_vars: dict[str, list[ReportVariant]] = defaultdict(list)
         for old_var in previous_results.results[sample].variants:
-            old_vars[(old_var.var_data.coordinates.string_format, old_var.gene)].append(old_var)
+            old_vars[old_var.var_data.coordinates.string_format].append(old_var)
 
-        for var_key, old_results in old_vars.items():
-            # we didn't recover this variant-gene in the current run - insert it into new results, marking as not found
-            if var_key not in new_vars:
+        for coord, old_results in old_vars.items():
+            # we didn't recover this variant in the current run - insert it into new results, marking as not found
+            if coord not in new_vars:
                 for old_var in old_results:
                     old_var.categories = {translate_category(key): val for key, val in old_var.categories.items()}
                     old_var.found_in_current_run = False
@@ -1067,7 +1037,7 @@ def annotate_variant_dates_using_prior_results(results: ResultData, previous_res
 
             # every current result for this variant inherits the full history, from all of its prior results
             history = _combine_prior_results(old_results)
-            for new_var in new_vars[var_key]:
+            for new_var in new_vars[coord]:
                 _carry_history_forward(new_var, history)
 
                 # support variants are specific to one MOI (e.g. a comp-het partner), so only carry them between
@@ -1087,7 +1057,7 @@ def _combine_prior_results(old_results: list[ReportVariant]) -> ReportVariant:
     category, the earliest phenotype match & newly-green dates, and the highest ClinVar stars & panel confidence.
 
     Args:
-        old_results (list[ReportVariant]): all results at one coordinate and gene for one sample, from the previous run
+        old_results (list[ReportVariant]): all results at one coordinate for one sample, from the previous run
 
     Returns:
         a copy of the first result, with the history fields combined across all the results
@@ -1112,9 +1082,6 @@ def _combine_prior_results(old_results: list[ReportVariant]) -> ReportVariant:
             history.clinvar_stars = max(history.clinvar_stars or 0, old_var.clinvar_stars)
 
         history.max_confidence = max(history.max_confidence, old_var.max_confidence)
-        # CCM: track the PanelApp-only confidence separately (OMIM is displayed as confidence 4, but is a source
-        # category, not a PanelApp rating) - see panelapp_confidence()
-        history.max_panelapp_confidence = max(panelapp_confidence(history), panelapp_confidence(old_var))
 
     return history
 
@@ -1159,31 +1126,23 @@ def _carry_history_forward(new_var: ReportVariant, old_var: ReportVariant) -> No
     # if the latest event has an upgraded panel confidence, today's date drives the discovery date.
     # we always want to recognise a jump to green, Amber/Red panel usage depends on local appetite
 
-    # CCM: compare PanelApp-only confidence - OMIM is displayed as confidence 4, but is a source category rather than
-    # a PanelApp rating, so an OMIM match must not count as a jump to Green
-    old_panelapp_confidence = panelapp_confidence(old_var)
-    new_panelapp_confidence = panelapp_confidence(new_var)
-
     # this is a placeholder applied during liftover, we replace this value with the current confidence level
-    if old_panelapp_confidence == -1:
+    if old_var.max_confidence == -1:
         pass
 
-    elif new_panelapp_confidence == GREEN_CONFIDENCE and new_panelapp_confidence > old_panelapp_confidence:
+    elif (new_var.max_confidence > old_var.max_confidence) and (new_var.max_confidence >= GREEN_CONFIDENCE):
         # if the gene rating bump means this gene is now Green, bump confidence
-        # CCM: get_evidence_date, so retrospective (--evidence_date) runs date this at the evidence date
         new_var.confidence_increase = True
-        evidence_dates.append(get_evidence_date())
+        evidence_dates.append(get_granular_date())
 
         # the first time a panel is rated Green - first tagged is moved up
-        new_var.first_tagged = get_evidence_date()
+        new_var.first_tagged = get_granular_date()
 
-        new_var.newly_green_date = get_evidence_date()
+        new_var.newly_green_date = get_granular_date()
 
-    # Preserve the highest historical PanelApp confidence, without carrying an old OMIM category
-    # into a run where the candidate no longer has current OMIM support.
-    new_var.max_panelapp_confidence = max(old_panelapp_confidence, new_panelapp_confidence)
-    if new_var.max_confidence != OMIM_CONFIDENCE:
-        new_var.max_confidence = new_var.max_panelapp_confidence
+    # take the highest confidence when building the history
+    # outside chance a gene going green->amber would be presented as Green due to this...
+    new_var.max_confidence = max(old_var.max_confidence, new_var.max_confidence)
 
     # we previously had a phenotype match date, carry it forward
     if old_pheno := old_var.date_of_phenotype_match:
@@ -1209,7 +1168,7 @@ def generate_summary_stats(result_set: ResultData):
 
         # iterate over all identified variants
         for each_var in sample_results.variants:
-            # stats for the current run should only show variants found in this round
+            # don't count variants passed-through in the history
             if not each_var.found_in_current_run:
                 continue
 
@@ -1283,11 +1242,11 @@ def generate_summary_stats(result_set: ResultData):
     result_set.metadata.unused_ext_labels = unused_ext_labels
 
 
-def get_symbol_to_ensg_mapping(
-    panelapp: PanelApp | DownloadedPanelApp, as_hail: bool = False
-) -> hl.DictExpression | dict[str, str]:
-    """Use the PanelApp data to generate a symbol mapping."""
-    symbol_to_ensg = {gene.symbol: ensg for ensg, gene in panelapp.genes.items()}
-    if as_hail:
-        return hl.literal(symbol_to_ensg)
-    return symbol_to_ensg
+def get_symbol_to_ensg_mapping(panelapp: PanelApp | DownloadedPanelApp) -> dict[str, str]:
+    """
+    Use the PanelApp data to generate a symbol mapping.
+
+    hail is imported inside the as_hail branch, not at module scope - it is an optional extra now,
+    and every streaming consumer of this module calls this with as_hail=False.
+    """
+    return {gene.symbol: ensg for ensg, gene in panelapp.genes.items()}

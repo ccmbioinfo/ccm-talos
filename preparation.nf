@@ -5,120 +5,123 @@ This workflow takes ownership over all the input data preparation steps across b
 
 The data prepared in this workflow is:
 
-- AlphaMissense data, reformatted into a HailTable
-- Optional local SpliceAI2 and AlphaGenome data, reformatted for Echtvar
+- AlphaMissense data, encoded for echtvar
 - PanelApp data, freshly downloaded
-- ClinVar data, freshly downloaded and reformatted into Hail Tables
+- ClinVar data, freshly downloaded and re-summarised into a VCF of all decisions, a TSV of the same,
+  a JSON codon map for PM5, and the same "all decisions" VCF encoded as an echtvar zip
 - Mane data, downloaded and reformatted
 - BED file representing ROI for all Ensembl genes
-- With Singularity, the GATK image for the optional SV pathway, when gatk_container points at a missing local .sif
+- The reference FASTA index (.fai), saved alongside the FASTA rather than in processed_annotations
+- Optional: AlphaGenome AVI SNV scores, encoded for echtvar (only if params.avi_snv is present)
+- Optional: SpliceAI2 precomputed SNV and indel scores, encoded for echtvar (only if params.spliceai2_echtvar is set)
+
+Every step is skipped if its product already exists. Each process publishes what it makes straight to
+params.processed_annotations with publishDir - see docs/adr/0001.
 */
 
 nextflow.enable.dsl=2
 
+include { AVI_ECHTVAR } from './nextflow/avi_echtvar'
+include { SPLICEAI2_ECHTVAR } from './nextflow/spliceai2_echtvar'
 include { AnnotateClinvarWithBcftools } from './nextflow/modules/prep/AnnotateClinvarWithBcftools/main'
 include { CreateRoiFromGff3 } from './nextflow/modules/prep/CreateRoiFromGff3/main'
 include { DownloadClinVarFiles } from './nextflow/modules/prep/DownloadClinVarFiles/main'
 include { DownloadPanelApp } from './nextflow/modules/prep/DownloadPanelApp/main'
 include { EncodeAlphaMissense } from './nextflow/modules/prep/EncodeAlphaMissense/main'
-include { EncodeAlphaGenome } from './nextflow/modules/prep/EncodeAlphaGenome/main'
-include { EncodeSpliceAI2 } from './nextflow/modules/prep/EncodeSpliceAI2/main'
+include { EncodeClinvarEchtvar } from './nextflow/modules/prep/EncodeClinvarEchtvar/main'
 include { EncodeMitimpact } from './nextflow/modules/prep/EncodeMitimpact/main'
 include { EncodeMitotip } from './nextflow/modules/prep/EncodeMitotip/main'
-include { EncodeNapogee } from './nextflow/modules/prep/EncodeNapogee/main'
+include { IndexReference } from './nextflow/modules/prep/IndexReference/main'
 include { MakeClinvarbitrationPm5 } from './nextflow/modules/prep/MakeClinvarbitrationPm5/main'
 include { ResummariseRawSubmissions } from './nextflow/modules/prep/ResummariseRawSubmissions/main'
 include { ParseManeIntoJson } from './nextflow/modules/prep/ParseManeIntoJson/main'
-include { PullGatkImage } from './nextflow/modules/prep/PullGatkImage/main'
 
 
 workflow {
-    main:
-    def evidence_date = params.evidence_date ? params.evidence_date.toString() : null
-    if (evidence_date) {
-        try {
-            java.time.LocalDate.parse(evidence_date)
-        } catch (java.time.format.DateTimeParseException ignored) {
-            error "--evidence_date must be a real date in YYYY-MM-DD format; received '${evidence_date}'"
-        }
-    }
-    def current_month = new java.util.Date().format('yyyy-MM')
-    def evidence_month = evidence_date ? evidence_date.substring(0, 7) : current_month
+    def timestamp = new java.util.Date().format('yyyy-MM')
 
     ch_gff = channel.fromPath(params.ensembl_gff, checkIfExists: true)
 
-    // GATK image for the optional SV pathway. 
-    if (workflow.containerEngine == 'singularity'
-            && params.gatk_container.toString().endsWith('.sif')
-            && !file(params.gatk_container).exists()) {
-        PullGatkImage(params.gatk_image, file(params.gatk_container).name)
+    // index the reference FASTA, once, writing <fasta>.fai next to it. Annotation reads the contig lengths from it
+    // to split VCFs into scatter regions
+    // ch_ref_genome is [fasta, fai] for the bcftools steps, which stage the index beside the FASTA
+    def ref_genome = file(params.ref_genome, checkIfExists: true)
+    def ref_fai = file("${params.ref_genome}.fai")
+    if (ref_fai.exists()) {
+        ch_ref_genome = channel.value(tuple(ref_genome, ref_fai))
+    } else {
+        IndexReference(ref_genome, ref_genome.parent)
+        ch_ref_genome = IndexReference.out.map { fai -> tuple(ref_genome, fai) }.first()
     }
 
     // generate the AlphaMissense HT - long running, stored in a separate folder
     if (!file(params.alphamissense_zip).exists()) {
-    	ch_alphamissense_tsv = channel.fromPath(params.alphamissense_tsv, checkIfExists: true)
-        EncodeAlphaMissense(ch_alphamissense_tsv)
-        ch_alphamissense_zip = EncodeAlphaMissense.out
-    } else {
-        ch_alphamissense_zip = channel.fromPath(params.alphamissense_zip)
-    }
-
-    // Optional site-provided sources are encoded once without score filtering.
-    ch_prediction_vcf_header = channel.fromPath(
-        "${projectDir}/src/talos/vcf_headers/am_header.txt",
-        checkIfExists: true,
-    ).first()
-
-    if (params.spliceai2_tsv && !file(params.spliceai2_zip).exists()) {
-        ch_spliceai2_tsv = channel.fromPath(params.spliceai2_tsv, checkIfExists: true)
-        ch_spliceai2_config = channel.fromPath("${projectDir}/echtvar/spliceai2_config.json", checkIfExists: true)
-        EncodeSpliceAI2(ch_spliceai2_tsv, ch_spliceai2_config, ch_prediction_vcf_header)
-    }
-
-    if (params.alphagenome_tsv && !file(params.alphagenome_zip).exists()) {
-        ch_alphagenome_tsv = channel.fromPath(params.alphagenome_tsv, checkIfExists: true)
-        ch_alphagenome_config = channel.fromPath("${projectDir}/echtvar/alphagenome_config.json", checkIfExists: true)
-        EncodeAlphaGenome(ch_alphagenome_tsv, ch_alphagenome_config, ch_prediction_vcf_header)
+        EncodeAlphaMissense(channel.fromPath(params.alphamissense_tsv, checkIfExists: true))
     }
 
     // generate/format the various Mitochondrial annotation sources
     if (!file(params.mitimpact_zip).exists()) {
-    	ch_mitimpact_tsv = channel.fromPath(params.mitimpact_tsv, checkIfExists: true)
-        EncodeMitimpact(ch_mitimpact_tsv)
-        ch_mitimpact_zip = EncodeMitimpact.out
-    } else {
-        ch_mitimpact_zip = channel.fromPath(params.mitimpact_zip)
+        EncodeMitimpact(channel.fromPath(params.mitimpact_tsv, checkIfExists: true))
     }
-
-    // generate/format the various Mitochondrial annotation sources
     if (!file(params.mitotip_zip).exists()) {
-    	ch_mitotip_tsv = channel.fromPath(params.mitotip_tsv, checkIfExists: true)
-        EncodeMitotip(ch_mitotip_tsv)
-        ch_mitotip_zip = EncodeMitotip.out
-    } else {
-        ch_mitotip_zip = channel.fromPath(params.mitotip_zip)
+        EncodeMitotip(channel.fromPath(params.mitotip_tsv, checkIfExists: true))
     }
 
-    // generate/format the various Mitochondrial annotation sources
-    if (!file(params.napogee_zip).exists()) {
-    	ch_napogee_tsv = channel.fromPath(params.napogee_tsv, checkIfExists: true)
-        EncodeNapogee(ch_napogee_tsv)
-        ch_napogee_zip = EncodeNapogee.out
-    } else {
-        ch_napogee_zip = channel.fromPath(params.napogee_zip)
+    // optional: AlphaGenome AVI SNV scores, encoded for echtvar. Built once, from the source zip if it's present,
+    // and published to params.avi_snv_echtvar. Annotation adds the scores whenever that archive exists
+    if (params.avi_snv_echtvar && !file(params.avi_snv_echtvar).exists()) {
+        if (params.avi_snv && file(params.avi_snv).exists()) {
+            def avi_echtvar = file(params.avi_snv_echtvar)
+            if (avi_echtvar.extension != 'zip') {
+                error("params.avi_snv_echtvar must end in .zip, not ${params.avi_snv_echtvar}")
+            }
+            AVI_ECHTVAR(
+                file(params.avi_snv, checkIfExists: true),
+                ref_genome,
+                ref_fai.exists() ? ref_fai : [],
+                avi_echtvar.parent,
+                avi_echtvar.baseName,
+            )
+        } else {
+            println "No AlphaGenome AVI SNV scores at params.avi_snv (${params.avi_snv}), skipping the AVI echtvar archive"
+        }
     }
 
-    // does the requested ClinVar month's clinvarbitration data exist?
-    String current_clinvarbitration_all = "${params.processed_annotations}/clinvarbitration_${evidence_month}.ht"
-    String current_clinvarbitration_pm5 = "${params.processed_annotations}/clinvarbitration_${evidence_month}.pm5.ht"
+    // optional: SpliceAI2 precomputed SNV and indel scores, encoded for echtvar. Only if params.spliceai2_echtvar is
+    // set, as annotation then requires it: built once, from the per-contig tables in params.spliceai2_snv and
+    // params.spliceai2_indel, and published to params.spliceai2_echtvar
+    if (params.spliceai2_echtvar && !file(params.spliceai2_echtvar).exists()) {
+        def spliceai2_echtvar = file(params.spliceai2_echtvar)
+        if (spliceai2_echtvar.extension != 'zip') {
+            error("params.spliceai2_echtvar must end in .zip, not ${params.spliceai2_echtvar}")
+        }
+        [params.spliceai2_snv, params.spliceai2_indel].each { dir ->
+            if (!dir || !file(dir).isDirectory()) {
+                error("params.spliceai2_echtvar is set, but the SpliceAI2 score directory ${dir} does not exist. Download the scores, or unset params.spliceai2_echtvar")
+            }
+        }
+        SPLICEAI2_ECHTVAR(
+            params.spliceai2_snv,
+            params.spliceai2_indel,
+            spliceai2_echtvar.parent,
+            spliceai2_echtvar.baseName,
+        )
+    }
 
-    if (file(current_clinvarbitration_pm5).exists()) {
-        ch_clinvar_all = channel.fromPath(current_clinvarbitration_all)
-        ch_clinvar_pm5 = channel.fromPath(current_clinvarbitration_pm5)
+    // does this month's clinvarbitration data exist?
+    // the "all" VCF holds every decision and is the echtvar annotation source, the TSV is the same
+    // content read directly by the mito process, and the PM5 JSON is the codon map
+    String current_clinvarbitration_all = "${params.processed_annotations}/clinvarbitration_${timestamp}.all.vcf.bgz"
+    String current_clinvarbitration_pm5 = "${params.processed_annotations}/clinvarbitration_${timestamp}.pm5.json"
+    String current_clinvarbitration_tsv = "${params.processed_annotations}/clinvarbitration_${timestamp}.tsv"
+
+    if (file(current_clinvarbitration_all).exists() && file(current_clinvarbitration_pm5).exists() && file(current_clinvarbitration_tsv).exists()) {
+        // only needed if this month's echtvar zip is missing, below
+        ch_clinvar_all_vcf = channel.fromPath(current_clinvarbitration_all)
     } else {
         // new workflow elements to go and create it from raw data
-        String subfile = "${params.large_files}/submissions_${evidence_month}.txt.gz"
-        String varfile = "${params.large_files}/variants_${evidence_month}.txt.gz"
+        String subfile = "${params.large_files}/submissions_${timestamp}.txt.gz"
+        String varfile = "${params.large_files}/variants_${timestamp}.txt.gz"
 
         if (file(subfile).exists() && file(varfile).exists()) {
             ch_clinvar_sub = channel.fromPath(subfile)
@@ -127,7 +130,7 @@ workflow {
             println "Attempting to download ClinVar raw data, requires internet connection."
             println "If this step fails, try re-running gather_files.sh in the `large_files` directory."
             // this step requires an internet connection, which may be problematic at some sites
-            DownloadClinVarFiles(evidence_month, evidence_date ?: '')
+            DownloadClinVarFiles(timestamp)
             ch_clinvar_sub = DownloadClinVarFiles.out.submissions
             ch_clinvar_var = DownloadClinVarFiles.out.variants
         }
@@ -136,25 +139,33 @@ workflow {
         ResummariseRawSubmissions(
             ch_clinvar_var,
             ch_clinvar_sub,
-            evidence_month,
+            timestamp,
         )
-
-        ch_ref_fa = channel.fromPath(params.ref_genome, checkIfExists: true)
 
         // annotate the SNV VCF using BCFtools
         AnnotateClinvarWithBcftools(
             ResummariseRawSubmissions.out.vcf,
-            ch_ref_fa,
+            ch_ref_genome,
             ch_gff,
         )
 
         MakeClinvarbitrationPm5(
             AnnotateClinvarWithBcftools.out,
-            evidence_month,
+            timestamp,
         )
 
-        ch_clinvar_all = ResummariseRawSubmissions.out.ht
-        ch_clinvar_pm5 = MakeClinvarbitrationPm5.out
+        ch_clinvar_all_vcf = ResummariseRawSubmissions.out.all_vcf.map { vcf, _tbi -> vcf }
+    }
+
+    // encode this month's ClinVar decisions for echtvar, once. Talos previously did this on every
+    // run; the source VCF is month-stamped so the zip only needs regenerating alongside it
+    String current_clinvarbitration_zip = "${params.processed_annotations}/clinvarbitration_${timestamp}.zip"
+
+    if (!file(current_clinvarbitration_zip).exists()) {
+        EncodeClinvarEchtvar(
+            ch_clinvar_all_vcf,
+            timestamp,
+        )
     }
 
     // generate the Region-of-interest BED file from Ensembl GFF3
@@ -162,78 +173,18 @@ workflow {
     // and a overlap-merged version of the same for more efficient region filtering
     if (!file(params.ensembl_bed).exists() || !file(params.ensembl_merged_bed).exists() || !file(params.ensembl_symbol_lookup).exists()) {
         CreateRoiFromGff3(ch_gff)
-        ch_bed = CreateRoiFromGff3.out.bed
-        ch_merged_bed = CreateRoiFromGff3.out.merged_bed
-        ch_symbol_lookup = CreateRoiFromGff3.out.json_lookup
-    } else {
-        ch_merged_bed = channel.fromPath(params.ensembl_merged_bed, checkIfExists: true)
-        ch_bed = channel.fromPath(params.ensembl_bed, checkIfExists: true)
-        ch_symbol_lookup = channel.fromPath(params.ensembl_symbol_lookup, checkIfExists: true)
     }
 
     // pull and parse the MANE data into a Hail Table
     if (!file(params.mane_json).exists()) {
-        ch_mane_summary = channel.fromPath(params.mane, checkIfExists: true)
-        ParseManeIntoJson(ch_mane_summary)
-        ch_mane_json = ParseManeIntoJson.out
-    } else {
-        ch_mane_json = channel.fromPath(params.mane_json, checkIfExists: true)
+        ParseManeIntoJson(channel.fromPath(params.mane, checkIfExists: true))
     }
 
-    String evidence_panelapp = "${params.processed_annotations}/panelapp_${evidence_month}.json"
-    String evidence_panelapp_backup = "${evidence_panelapp}.bk"
+    String current_panelapp = "${params.processed_annotations}/panelapp_${timestamp}.json"
 
-    if (!file(evidence_panelapp).exists() || !file(evidence_panelapp_backup).exists()) {
+    if (!file(current_panelapp).exists()) {
         DownloadPanelApp(
-            evidence_month,
-            evidence_date ?: '',
+            timestamp,
         )
-        panelapp_out = DownloadPanelApp.out.combined
-        panelapp_backup = DownloadPanelApp.out.panelapp_backup
-    } else {
-        panelapp_out = channel.fromPath(evidence_panelapp, checkIfExists: true)
-        panelapp_backup = channel.fromPath(evidence_panelapp_backup, checkIfExists: true)
-    }
-
-    // use workflow outputs, not individual copies
-    publish:
-        alphamissense = ch_alphamissense_zip
-        bed = ch_bed
-        merged_bed = ch_merged_bed
-        symbol_lookup = ch_symbol_lookup
-        clinvar_all = ch_clinvar_all
-        clinvar_pm5 = ch_clinvar_pm5
-        mitimpact = ch_mitimpact_zip
-        mitotip = ch_mitotip_zip
-        mane_json = ch_mane_json
-        napogee = ch_napogee_zip
-        panelapp_backup = panelapp_backup
-        panelapp_out = panelapp_out
-}
-
-output {
-    alphamissense {
-    }
-    bed {
-    }
-    merged_bed {
-    }
-    symbol_lookup {
-    }
-    clinvar_all {
-    }
-    clinvar_pm5 {
-    }
-    mane_json {
-    }
-    mitimpact {
-    }
-    mitotip {
-    }
-    napogee {
-    }
-    panelapp_out {
-    }
-    panelapp_backup {
     }
 }

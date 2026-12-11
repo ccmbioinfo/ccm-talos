@@ -1,19 +1,17 @@
 process DownloadPanelApp {
     container params.container
+    publishDir params.processed_annotations, mode: 'copy'
 
     input:
         val timestamp
-        val evidence_date
 
     output:
-        path "panelapp_${timestamp}.json", emit: combined
-        path "panelapp_${timestamp}.json.bk", emit: panelapp_backup
+        path "panelapp_${timestamp}.json"
 
     script:
-        def evidence_arg = evidence_date ? "--evidence-date ${evidence_date}" : ''
         """
         set -euo pipefail
 
-        python -m talos.download_panelapp --output panelapp_${timestamp}.json ${evidence_arg}
+        python -m talos.download_panelapp --output panelapp_${timestamp}.json
         """
 }

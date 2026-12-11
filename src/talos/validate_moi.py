@@ -37,15 +37,13 @@ from talos.models import (
     translate_category,
 )
 from talos.moi_tests import MOIRunner
-from talos.omim_panel import OMIM_CONFIDENCE, PANEL_ID_OFFSET
-from talos.static_values import get_evidence_date
-from talos.unified_panelapp_parser import get_simple_moi
 from talos.utils import (
     GeneDict,
     annotate_variant_dates_using_prior_results,
     canonical_contigs_from_vcf,
     find_comp_hets,
     gather_gene_dict_from_contig,
+    gather_gene_dict_from_mito,
     generate_summary_stats,
     polish_exomiser_results,
     read_json_from_path,
@@ -58,60 +56,6 @@ MALE_FEMALE = {
     1: MemberSex.MALE.value,
     2: MemberSex.FEMALE.value,
 }
-
-CUSTOM_PANEL_ID = 0
-
-
-def default_panel_applies(participant: ParticipantHPOPanels | None) -> bool:
-    """Whether the default panel applies to this participant.
-
-    It applies to everyone, unless default_panel_only_without_matches is set: then only to
-    participants with no HPO-matched panels (forced and custom panels don't count as matches).
-    """
-    if participant is None or not config_retrieve(['GeneratePanelData', 'default_panel_only_without_matches'], False):
-        return True
-    default_panel = config_retrieve(['GeneratePanelData', 'default_panel'], 137)
-    forced_panel_ids = set(config_retrieve(['GeneratePanelData', 'forced_panels'], []))
-    return not participant.panels - forced_panel_ids - {default_panel, CUSTOM_PANEL_ID}
-
-
-def participant_moi_groups(
-    gene_data: GeneDetail | RegionDetail,
-    participants: dict[str, ParticipantHPOPanels],
-) -> dict[str, set[str]]:
-    """Group participants by the MOI from panels applicable to each participant.
-
-    Phenotype-matched panels are participant-specific. The default panel and
-    configured forced panels apply cohort-wide, while custom panel ``0`` is an
-    explicit MOI override and therefore takes precedence. Older cohort panel
-    JSON has no ``panel_mois`` mapping; for that data, retain the historical
-    gene-wide consensus behaviour.
-    """
-    default_panel = config_retrieve(['GeneratePanelData', 'default_panel'], 137)
-    forced_panel_ids = set(config_retrieve(['GeneratePanelData', 'forced_panels'], [])) | {CUSTOM_PANEL_ID}
-    groups: dict[str, set[str]] = defaultdict(set)
-
-    for sample_id, participant in participants.items():
-        applicable_panels = gene_data.panels.intersection(participant.panels | forced_panel_ids)
-        if default_panel in gene_data.panels and default_panel_applies(participant):
-            applicable_panels.add(default_panel)
-        if not applicable_panels:
-            continue
-
-        # A manual override is deliberately gene-wide and replaces inferred MOI.
-        if CUSTOM_PANEL_ID in applicable_panels:
-            participant_moi = gene_data.panel_mois.get(CUSTOM_PANEL_ID, gene_data.moi)
-        else:
-            panel_mois = {
-                gene_data.panel_mois[panel_id]
-                for panel_id in applicable_panels
-                if panel_id in gene_data.panel_mois
-            }
-            participant_moi = get_simple_moi(panel_mois, gene_data.chrom) if panel_mois else gene_data.moi
-
-        groups[participant_moi].add(sample_id)
-
-    return dict(groups)
 
 
 def set_up_moi_filters(panelapp_data: PanelApp, pedigree: PedigreeParser) -> dict[str, MOIRunner]:
@@ -146,14 +90,16 @@ def set_up_moi_filters(panelapp_data: PanelApp, pedigree: PedigreeParser) -> dic
 
     moi_dictionary = {}
 
-    # Iterate over all genes and PanelApp CNV regions. New panel data retains per-panel MOI, allowing
-    # participants to be grouped by only their applicable panels. Older panel
-    # JSON falls back to the historical cohort-wide gene MOI.
-    for gene_data in [*panelapp_data.genes.values(), *panelapp_data.regions.values()]:
-        target_mois = set(participant_moi_groups(gene_data, panelapp_data.participants)) or {gene_data.moi}
-        for gene_moi in target_mois:
-            if gene_moi not in moi_dictionary:
-                moi_dictionary[gene_moi] = MOIRunner(pedigree=pedigree, target_moi=gene_moi)
+    # iterate over all genes and regions
+    entities: list[GeneDetail | RegionDetail] = [*panelapp_data.genes.values(), *panelapp_data.regions.values()]
+    for gene_data in entities:
+        # extract the per-gene MOI, don't re-simplify
+        gene_moi = gene_data.moi
+
+        # if we haven't seen this MOI before, set up the appropriate filter
+        if gene_moi not in moi_dictionary:
+            # get a MOIRunner with the relevant filters
+            moi_dictionary[gene_moi] = MOIRunner(pedigree=pedigree, target_moi=gene_moi)
 
     return moi_dictionary
 
@@ -161,7 +107,7 @@ def set_up_moi_filters(panelapp_data: PanelApp, pedigree: PedigreeParser) -> dic
 def apply_moi_to_variants(
     variant_dict: GeneDict,
     moi_lookup: dict[str, MOIRunner],
-    panelapp_data: PanelApp,
+    panelapp_data: dict[str, GeneDetail | RegionDetail],
     pedigree: PedigreeParser,
 ) -> list[ReportVariant]:
     """
@@ -171,7 +117,7 @@ def apply_moi_to_variants(
     Args:
         variant_dict (dict): all possible variants, lists indexed by gene
         moi_lookup (dict): the MOI model runner per MOI string
-        panelapp_data (PanelApp): all genes, CNV regions, participants, and relevant panel details
+        panelapp_data (dict): all genes and regions, and relevant details
         pedigree (PedigreeParser): the pedigree for this cohort
     """
 
@@ -182,17 +128,12 @@ def apply_moi_to_variants(
 
         # extract the panel data specific to this gene
         # extract once per gene, not once per variant
-        # a gene ID, or a PanelApp region name for region-matched CNVs
-        panel_gene_data = panelapp_data.genes.get(gene) or panelapp_data.regions.get(gene)
+        panel_gene_data = panelapp_data.get(gene)
 
         # variant appears to be in a red gene
         if panel_gene_data is None:
             logger.error(f'How did this gene creep in? {gene}')
             continue
-
-        # Each participant belongs to exactly one group for this gene: the
-        # consensus MOI of only the panels applicable to that participant.
-        moi_groups = participant_moi_groups(panel_gene_data, panelapp_data.participants)
 
         for variant in variants:
             # is this even possible?
@@ -206,33 +147,29 @@ def apply_moi_to_variants(
             # pass on whether this variant is support only
             # - no dominant MOI
             # - discarded if two support-only form a comp-het
-            for panel_moi, applicable_samples in moi_groups.items():
-                runner = moi_lookup[panel_moi]
-                if not isinstance(runner, MOIRunner):
-                    raise TypeError(f'MOIRunner was not a MOIRunner object: {runner}')
+            panel_moi = panel_gene_data.moi
+            runner = moi_lookup[panel_moi]
+            if not isinstance(runner, MOIRunner):
+                raise TypeError(f'MOIRunner was not a MOIRunner object: {runner}')
 
-                variant_results = [
-                    result
-                    for result in runner.run(
-                        principal_var=variant,
-                        comp_het=comp_het_dict,
-                        partial_pen=bool(variant.info.get('categorybooleanclinvarplp', False)),
-                    )
-                    if result.sample in applicable_samples
-                ]
+            variant_results = runner.run(
+                principal_var=variant,
+                comp_het=comp_het_dict,
+                partial_pen=bool(variant.info.get('categorybooleanclinvarplp', False)),
+            )
 
-                # Flag! If this is a ClinVar P/LP variant, and we interpret under a lenient MOI, add flag for analysts
-                if panel_moi == 'Mono_And_Biallelic' and variant.info.get('categorybooleanclinvarplp', False):
-                    # consider each variant in turn
-                    for each_result in variant_results:
-                        # never tag if this variant/sample is de novo
-                        if translate_category('4') in each_result.categories:
-                            continue
+            # Flag! If this is a ClinVar P/LP variant, and we interpret under a lenient MOI, add flag for analysts
+            if panel_gene_data.moi == 'Mono_And_Biallelic' and variant.info.get('categorybooleanclinvarplp', False):
+                # consider each variant in turn
+                for each_result in variant_results:
+                    # never tag if this variant/sample is de novo
+                    if translate_category('4') in each_result.categories:
+                        continue
 
-                        if each_result.reasons == 'Autosomal Dominant':
-                            each_result.flags.add(AMBIGUOUS_FLAG)
+                    if each_result.reasons == 'Autosomal Dominant':
+                        each_result.flags.add(AMBIGUOUS_FLAG)
 
-                results.extend(variant_results)
+            results.extend(variant_results)
 
     return results
 
@@ -296,10 +233,7 @@ def filter_results_to_panels(
             all_matches_for_this_gene = set()
 
         # if this gene is not on a forced or naturally matched panel for this participant, skip
-        default_applies = default_panel in gene_panels and default_panel_applies(
-            panelapp.participants.get(each_event.sample),
-        )
-        if not (forced_panels_for_this_gene or natural_matches_for_this_gene or default_applies):
+        if not (forced_panels_for_this_gene or natural_matches_for_this_gene or (default_panel in gene_panels)):
             continue
 
         # don't remove variants here, we do that in the pheno-matching stage
@@ -312,11 +246,8 @@ def filter_results_to_panels(
         # the custom panel (0) is never in a participant's panel list, so it arrives via the forced set
         # a panel with no recorded confidence contributes 0; no matching panels at all also gives 0
         applied_panels = all_matches_for_this_gene | forced_panels_for_this_gene
-        applied_confidences = [panelapp_content.panel_confidences.get(panel, 0) for panel in applied_panels]
-        each_event.max_confidence = max(applied_confidences, default=0)
-        each_event.panel_categories = {confidence for confidence in applied_confidences if confidence > 0} or {0}
-        each_event.max_panelapp_confidence = max(
-            (confidence for confidence in applied_confidences if 0 <= confidence < OMIM_CONFIDENCE),
+        each_event.max_confidence = max(
+            (panelapp_content.panel_confidences.get(panel, 0) for panel in applied_panels),
             default=0,
         )
 
@@ -350,7 +281,7 @@ def count_families(pedigree: PedigreeParser) -> dict:
         trios = [
             member
             for member in family_members
-            if member.is_affected and member.mother_id is not None and member.father_id is not None
+            if member.is_affected and member.mother_id not in (0, None) and member.father_id not in (0, None)
         ]
 
         # count family size, based only on samples in the variant data
@@ -416,9 +347,7 @@ def prepare_results_shell(
                 panel_details={
                     panel_id: panelapp.metadata[panel_id]
                     for panel_id in sample_panel_data.panels
-                    # Candidate-specific OMIM panels are retained on ReportVariant.panels. Keeping thousands of
-                    # participant-wide synthetic panels here bloats both the full-results JSON and every HTML row.
-                    if panel_id in panelapp.metadata and panel_id < PANEL_ID_OFFSET
+                    if panel_id in panelapp.metadata
                 },
                 solved=bool(participant.sample_id in solved_cases or participant.family_id in solved_cases),
                 present_in_small=participant.sample_id in source_samples['small'],
@@ -553,12 +482,6 @@ def main(
             ped.set_participants(ped.as_singletons())
             ped.set_participants(ped.get_affected_members())
 
-        # Display-only AD/DP/GQ is retained for the relatives of each carrier, not for every cohort member
-        family_members_by_sample = {
-            member.sample_id: {relative.sample_id for relative in ped.by_family[member.family_id]}
-            for member in ped.participants.values()
-        }
-
         # set up the inheritance checks
         moi_lookup = set_up_moi_filters(panelapp_data=panelapp, pedigree=ped)
 
@@ -572,25 +495,33 @@ def main(
                 variant_sources=source_vcfs,
                 panelapp=panelapp,
                 ped_samples=ped_samples,
-                family_members_by_sample=family_members_by_sample,
             )
 
             result_list.extend(
                 apply_moi_to_variants(
                     variant_dict=contig_dict,
                     moi_lookup=moi_lookup,
-                    panelapp_data=panelapp,
+                    panelapp_data=panelapp.genes | panelapp.regions,
+                    pedigree=ped,
+                ),
+            )
+
+        # mito variants come only from the dedicated mito VCF, independent of the small-variant VCF's contigs
+        if 'mito' in source_vcfs:
+            result_list.extend(
+                apply_moi_to_variants(
+                    variant_dict=gather_gene_dict_from_mito(source_vcfs['mito'], ped_samples=ped_samples),
+                    moi_lookup=moi_lookup,
+                    panelapp_data=panelapp.genes | panelapp.regions,
                     pedigree=ped,
                 ),
             )
 
         # create the full final output file
-        evidence_date = get_evidence_date()
         results_meta = ResultMeta(
             family_breakdown=count_families(ped),
             panels=panelapp.metadata,
             version=__version__,
-            evidence_date=evidence_date,
         )
 
         # create a shell to store results in, adds participant metadata

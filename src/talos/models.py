@@ -8,7 +8,8 @@ from itertools import pairwise
 from typing import Any
 
 from loguru import logger
-from pydantic import BaseModel, Field, model_validator
+from packaging.version import Version
+from pydantic import BaseModel, Field
 
 from talos.liftover.lift_1_0_0_to_1_0_1 import resultdata as rd_100_to_101
 from talos.liftover.lift_1_0_2_to_1_0_3 import resultdata as rd_102_to_103
@@ -27,7 +28,7 @@ from talos.liftover.lift_2_3_0_to_2_4_0 import panelapp as pa_230_to_240
 from talos.liftover.lift_2_4_0_to_2_5_0 import panelapp as pa_240_to_250
 from talos.liftover.lift_2_4_0_to_2_5_0 import resultdata as rd_240_to_250
 from talos.liftover.lift_none_to_1_0_0 import resultdata as rd_none_to_1_0_0
-from talos.static_values import get_evidence_date, get_granular_date
+from talos.static_values import get_granular_date
 
 NON_HOM_CHROM = ['X', 'Y', 'MT', 'M']
 CHROM_ORDER = list(map(str, range(1, 23))) + NON_HOM_CHROM
@@ -58,7 +59,8 @@ MIN_HOM = 0.85
 
 # dictionary for translating all the previous aliases for categories to their more descriptive names
 CATEGORY_TRANSLATOR: dict[str, str] = {
-    'avi': 'High AVI score',
+    'avihigh': 'Significant AVI score',
+    'avilow': 'Moderate AVI score',
     '1': 'ClinVar P/LP',
     'clinvarplp': 'ClinVar P/LP',
     'clinvar0star': 'ClinVar 0-star',
@@ -76,11 +78,16 @@ CATEGORY_TRANSLATOR: dict[str, str] = {
     'lofsv': 'LOF SV',
     'bnd': 'Exonic BND',
     'exomiser': 'Exomiser',
-    'str': 'ShortTandemRepeat',
     'regulatorycnv': 'PanelApp Aus Regulatory Region',
+    'str': 'Short Tandem Repeat',
 }
 
 CATEGORY_FLATTENER = re.compile(r'[\W_]+', re.ASCII)
+
+
+def is_version_lower(object_version: str, query_version: str) -> bool:
+    """Quick test to see if an 'X.Y.Z' format version number is lower than a comparison value."""
+    return Version(object_version) <= Version(query_version)
 
 
 def translate_category(cat: str) -> str:
@@ -89,19 +96,6 @@ def translate_category(cat: str) -> str:
     # for full matching we need a comparison that strips out spaces and punctuation
     search_key = CATEGORY_FLATTENER.sub('', cat).lower()
     return CATEGORY_TRANSLATOR.get(search_key, cat)
-
-
-class FileTypes(Enum):
-    """
-    enumeration of permitted input file types
-    """
-
-    HAIL_TABLE = '.ht'
-    MATRIX_TABLE = '.mt'
-    PED = 'ped'
-    VCF = '.vcf'
-    VCF_GZ = '.vcf.gz'
-    VCF_BGZ = '.vcf.bgz'
 
 
 class HpoTerm(BaseModel):
@@ -255,15 +249,6 @@ class VariantCommon(BaseModel):
         return True
 
 
-class SampleCallData(BaseModel):
-    """Per-sample call metrics retained for display alongside reportable small variants."""
-
-    # [ref depth, alt depth]
-    ad: list[int] | None = None
-    dp: int | None = None
-    gq: int | None = None
-
-
 class SmallVariant(VariantCommon):
     """
     a representation of a small variant
@@ -274,8 +259,6 @@ class SmallVariant(VariantCommon):
     everything as a SmallVariant
     """
 
-    # display-only call metrics for carriers and their family members (including WT relatives)
-    sample_calls: dict[str, SampleCallData] = Field(default_factory=dict, exclude=True)
     alt_depths: dict[str, int] = Field(default_factory=dict, exclude=True)
     depths: dict[str, int] = Field(default_factory=dict, exclude=True)
     ab_ratios: dict[str, float] = Field(default_factory=dict, exclude=True)
@@ -398,16 +381,14 @@ class ReportVariant(BaseModel):
 
     phenotype_labels: set[str] = Field(default_factory=set)
 
-    evidence_last_updated: str = Field(default_factory=get_evidence_date)
+    evidence_last_updated: str = Field(default=get_granular_date())
 
     family: str = Field(default_factory=str)
     # 'tagged' is seqr-compliant language
-    first_tagged: str = Field(default_factory=get_evidence_date)
+    first_tagged: str = Field(default=get_granular_date())
     flags: set[str] = Field(default_factory=set)
     gene: str = Field(default_factory=str)
     genotypes: dict[str, str] = Field(default_factory=dict)
-    # AD/DP/GQ for each family member in `genotypes`, small variants only
-    sample_calls: dict[str, SampleCallData] = Field(default_factory=dict)
     labels: set[str] = Field(default_factory=set)
     panels: ReportPanel = Field(default_factory=ReportPanel)
     phenotypes: list[HpoTerm] = Field(default_factory=list)
@@ -426,13 +407,7 @@ class ReportVariant(BaseModel):
 
     # this will be determined based on the specific panels applied to a participant
     max_confidence: int = Field(default_factory=int)
-    # Current panel classifications/sources supporting this result. PanelApp uses 1-3 and OMIM uses 4.
-    # Keeping every applicable value allows the HTML filters to treat mixed-source results as multi-label.
-    panel_categories: set[int] = Field(default_factory=set)
-    # OMIM uses max_confidence=4 as a report category, but is not part of PanelApp's ordinal RAG scale.
-    # Retain the highest PanelApp-only confidence separately so reanalysis history can still detect a true
-    # Red/Amber -> Green transition when OMIM support is also present.
-    max_panelapp_confidence: int | None = None
+
     # log whether there was an increase in panel confidence since the last run
     confidence_increase: bool = Field(default=False)
 
@@ -440,17 +415,6 @@ class ReportVariant(BaseModel):
     # defaulting to a specific date means any non-green classifications in results until now won't be flagged as
     # newly-green correctly
     newly_green_date: str = Field(default_factory=str)
-
-    @model_validator(mode='after')
-    def populate_family_sample_calls(self) -> 'ReportVariant':
-        """Copy the transient per-sample call metrics for this family into the serialised result."""
-        if not self.sample_calls and isinstance(self.var_data, SmallVariant):
-            self.sample_calls = {
-                sample: self.var_data.sample_calls[sample]
-                for sample in self.genotypes
-                if sample in self.var_data.sample_calls
-            }
-        return self
 
     def __eq__(self, other):
         """
@@ -486,9 +450,6 @@ class GeneDetail(BaseModel):
     new: set[int] = Field(default_factory=set)
     panels: set[int] = Field(default_factory=set)
     panel_confidences: dict[int, int] = Field(default_factory=dict)
-    # Preserve each panel's MOI so ValidateMOI can derive an inheritance model
-    # from only the panels applicable to an individual participant. 
-    panel_mois: dict[int, str] = Field(default_factory=dict)
 
 
 class StrDetail(BaseModel):
@@ -517,7 +478,6 @@ class StrDetail(BaseModel):
     # and where does it appear?
     panels: set[int] = Field(default_factory=set)
     panel_confidences: dict[int, int] = Field(default_factory=dict)
-    panel_mois: dict[int, str] = Field(default_factory=dict)
 
 
 class RegionDetail(BaseModel):
@@ -537,7 +497,6 @@ class RegionDetail(BaseModel):
     moi: str = Field(default_factory=str)
     panels: set[int] = Field(default_factory=set)
     panel_confidences: dict[int, int] = Field(default_factory=dict)
-    panel_mois: dict[int, str] = Field(default_factory=dict)
 
 
 class PanelShort(BaseModel):
@@ -634,7 +593,6 @@ class ResultMeta(BaseModel):
     family_breakdown: dict[str, int] = Field(default_factory=dict)
     input_file: str = Field(default_factory=str)
     panels: dict[int, PanelShort] = Field(default_factory=dict)
-    evidence_date: str = Field(default_factory=str)
     run_datetime: str = Field(default=get_granular_date())
 
     # a count of variants per category, used for the report
@@ -720,7 +678,6 @@ LIFTOVER_METHODS: dict = {
         '2.1.0_2.2.0': dl_pa_210_to_220,
         '2.2.0_2.3.0': dl_pa_220_to_230,
         '2.3.0_2.4.0': dl_pa_230_to_240,
-        '2.4.0_2.5.0': pa_240_to_250,
     },
     PanelApp: {
         '1.2.0_2.0.0': pa_120_to_200,
@@ -745,7 +702,7 @@ LIFTOVER_METHODS: dict = {
 
 def lift_up_model_version(
     data: dict,
-    model: ResultData | PanelApp | DownloadedPanelApp,
+    model: type[ResultData | PanelApp | DownloadedPanelApp],
 ) -> dict:
     """
     lift over data from one version to another
@@ -789,5 +746,4 @@ def lift_up_model_version(
         if liftover_key in LIFTOVER_METHODS[model]:
             data = LIFTOVER_METHODS[model][liftover_key](data)
         data['version'] = current
-
     return data
