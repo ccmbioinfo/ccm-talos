@@ -38,7 +38,16 @@ include { ParseManeIntoJson } from './nextflow/modules/prep/ParseManeIntoJson/ma
 
 
 workflow {
-    def timestamp = new java.util.Date().format('yyyy-MM')
+    def evidence_date = params.evidence_date ? params.evidence_date.toString() : null
+    if (evidence_date) {
+        try {
+            java.time.LocalDate.parse(evidence_date)
+        } catch (java.time.format.DateTimeParseException ignored) {
+            error "--evidence_date must be a real date in YYYY-MM-DD format; received '${evidence_date}'"
+        }
+    }
+    def current_month = new java.util.Date().format('yyyy-MM')
+    def evidence_month = evidence_date ? evidence_date.substring(0, 7) : current_month
 
     ch_gff = channel.fromPath(params.ensembl_gff, checkIfExists: true)
 
@@ -108,20 +117,20 @@ workflow {
         )
     }
 
-    // does this month's clinvarbitration data exist?
+    // does the requested evidence month's clinvarbitration data exist?
     // the "all" VCF holds every decision and is the echtvar annotation source, the TSV is the same
     // content read directly by the mito process, and the PM5 JSON is the codon map
-    String current_clinvarbitration_all = "${params.processed_annotations}/clinvarbitration_${timestamp}.all.vcf.bgz"
-    String current_clinvarbitration_pm5 = "${params.processed_annotations}/clinvarbitration_${timestamp}.pm5.json"
-    String current_clinvarbitration_tsv = "${params.processed_annotations}/clinvarbitration_${timestamp}.tsv"
+    String current_clinvarbitration_all = "${params.processed_annotations}/clinvarbitration_${evidence_month}.all.vcf.bgz"
+    String current_clinvarbitration_pm5 = "${params.processed_annotations}/clinvarbitration_${evidence_month}.pm5.json"
+    String current_clinvarbitration_tsv = "${params.processed_annotations}/clinvarbitration_${evidence_month}.tsv"
 
     if (file(current_clinvarbitration_all).exists() && file(current_clinvarbitration_pm5).exists() && file(current_clinvarbitration_tsv).exists()) {
-        // only needed if this month's echtvar zip is missing, below
+        // only needed if this evidence month's echtvar zip is missing, below
         ch_clinvar_all_vcf = channel.fromPath(current_clinvarbitration_all)
     } else {
         // new workflow elements to go and create it from raw data
-        String subfile = "${params.large_files}/submissions_${timestamp}.txt.gz"
-        String varfile = "${params.large_files}/variants_${timestamp}.txt.gz"
+        String subfile = "${params.large_files}/submissions_${evidence_month}.txt.gz"
+        String varfile = "${params.large_files}/variants_${evidence_month}.txt.gz"
 
         if (file(subfile).exists() && file(varfile).exists()) {
             ch_clinvar_sub = channel.fromPath(subfile)
@@ -130,7 +139,7 @@ workflow {
             println "Attempting to download ClinVar raw data, requires internet connection."
             println "If this step fails, try re-running gather_files.sh in the `large_files` directory."
             // this step requires an internet connection, which may be problematic at some sites
-            DownloadClinVarFiles(timestamp)
+            DownloadClinVarFiles(evidence_month, evidence_date ?: '')
             ch_clinvar_sub = DownloadClinVarFiles.out.submissions
             ch_clinvar_var = DownloadClinVarFiles.out.variants
         }
@@ -139,7 +148,7 @@ workflow {
         ResummariseRawSubmissions(
             ch_clinvar_var,
             ch_clinvar_sub,
-            timestamp,
+            evidence_month,
         )
 
         // annotate the SNV VCF using BCFtools
@@ -151,20 +160,20 @@ workflow {
 
         MakeClinvarbitrationPm5(
             AnnotateClinvarWithBcftools.out,
-            timestamp,
+            evidence_month,
         )
 
         ch_clinvar_all_vcf = ResummariseRawSubmissions.out.all_vcf.map { vcf, _tbi -> vcf }
     }
 
-    // encode this month's ClinVar decisions for echtvar, once. Talos previously did this on every
+    // encode this evidence month's ClinVar decisions for echtvar, once. Talos previously did this on every
     // run; the source VCF is month-stamped so the zip only needs regenerating alongside it
-    String current_clinvarbitration_zip = "${params.processed_annotations}/clinvarbitration_${timestamp}.zip"
+    String current_clinvarbitration_zip = "${params.processed_annotations}/clinvarbitration_${evidence_month}.zip"
 
     if (!file(current_clinvarbitration_zip).exists()) {
         EncodeClinvarEchtvar(
             ch_clinvar_all_vcf,
-            timestamp,
+            evidence_month,
         )
     }
 
@@ -180,11 +189,11 @@ workflow {
         ParseManeIntoJson(channel.fromPath(params.mane, checkIfExists: true))
     }
 
-    String current_panelapp = "${params.processed_annotations}/panelapp_${timestamp}.json"
+    String current_panelapp = "${params.processed_annotations}/panelapp_${evidence_month}.json"
 
     if (!file(current_panelapp).exists()) {
         DownloadPanelApp(
-            timestamp,
+            evidence_month,
         )
     }
 }

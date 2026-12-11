@@ -23,7 +23,7 @@ from obonet import read_obo
 
 from talos.config import config_retrieve
 from talos.models import PanelApp, ReportVariant, ResultData
-from talos.static_values import get_granular_date
+from talos.static_values import get_evidence_date
 from talos.utils import get_categories_translated, get_symbol_to_ensg_mapping, read_json_from_path
 
 PHENOTYPIC_ABNORMALITY = 'HP:0000118'
@@ -225,7 +225,7 @@ def annotate_phenotype_matches(result_object: ResultData, gen_phen: dict[str, se
             variant.phenotype_labels |= {ontology.label(term) for term in matches}
 
             if variant.date_of_phenotype_match is None:
-                variant.date_of_phenotype_match = get_granular_date()
+                variant.date_of_phenotype_match = get_evidence_date()
 
 
 def var_id(variant: ReportVariant) -> str:

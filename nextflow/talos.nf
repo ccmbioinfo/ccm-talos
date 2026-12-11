@@ -36,18 +36,26 @@ workflow TALOS {
     ch_hpo_file = channel.fromPath(params.hpo, checkIfExists: true).first()
     ch_gen2phen = channel.fromPath(params.gen2phen, checkIfExists: true).first()
 
-    // current year-month as a String, used to prompt for up to date resource updates
+    def evidence_date = params.evidence_date ? params.evidence_date.toString() : null
+    if (evidence_date) {
+        try {
+            java.time.LocalDate.parse(evidence_date)
+        } catch (java.time.format.DateTimeParseException ignored) {
+            error "--evidence_date must be a real date in YYYY-MM-DD format; received '${evidence_date}'"
+        }
+    }
     def current_month = new java.util.Date().format('yyyy-MM')
+    def evidence_month = evidence_date ? evidence_date.substring(0, 7) : current_month
     def timestamp = new java.util.Date().format('yyyy-MM-dd')
 
-    // check if clinvar and panelapp data exist using the timestamp
+    // check that the requested ClinVar and PanelApp resources exist
     // the "all" VCF carries every decision (Benign included), and is the echtvar annotation source
     // for both the small-variant and mito paths - the zip below is the encoded form of it
-    String current_clinvarbitration_pm5 = "${params.processed_annotations}/clinvarbitration_${current_month}.pm5.json"
-    String current_clinvarbitration_zip = "${params.processed_annotations}/clinvarbitration_${current_month}.zip"
+    String current_clinvarbitration_pm5 = "${params.processed_annotations}/clinvarbitration_${evidence_month}.pm5.json"
+    String current_clinvarbitration_zip = "${params.processed_annotations}/clinvarbitration_${evidence_month}.zip"
 
     if (!file(current_clinvarbitration_pm5).exists() || !file(current_clinvarbitration_zip).exists()) {
-        println "ClinvArbitration data for this month (=${current_clinvarbitration_pm5}, ${current_clinvarbitration_zip}) doesn't exist, run the Talos Prep workflow"
+        println "ClinvArbitration data for this evidence month (=${current_clinvarbitration_pm5}, ${current_clinvarbitration_zip}) doesn't exist, run the Talos Prep workflow"
         exit 1
     }
 
@@ -56,10 +64,10 @@ workflow TALOS {
     // pre-encoded by the preparation workflow, once per month - fans out across every shard of every cohort
     ch_clinvar_zip = channel.fromPath(current_clinvarbitration_zip, checkIfExists: true).first()
 
-    String panelapp_path = "${params.processed_annotations}/panelapp_${current_month}.json"
+    String panelapp_path = "${params.processed_annotations}/panelapp_${evidence_month}.json"
 
     if (!file(panelapp_path).exists()) {
-        println "PanelApp data for this month (${panelapp_path}) doesn't exist, run the Talos Prep workflow"
+        println "PanelApp data for this evidence month (${panelapp_path}) doesn't exist, run the Talos Prep workflow"
         exit 1
     }
     ch_panelapp = channel.fromPath(panelapp_path, checkIfExists: true).first()
