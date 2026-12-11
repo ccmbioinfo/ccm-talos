@@ -22,7 +22,7 @@ def optFile(path) {
 workflow TALOS_PIPELINE {
 	take:
 		// one Map per cohort: every input TSV column (cohort, path, type, pedigree, config, and the optional
-		// history, ext_ids, seqr_map, mito, sv, sv_annotated, str), plus annotated_dir and analysis_dir - the
+		// history, ext_ids, seqr_map, cohort_map, mito, sv, sv_annotated, str), plus annotated_dir and analysis_dir - the
 		// String URIs this cohort's annotation products and analysis results are published to - and optionally
 		// report_dir, where the HTML report is published (default: analysis_dir)
 		ch_cohorts_raw
@@ -61,6 +61,7 @@ workflow TALOS_PIPELINE {
 			history: optFile(row.history),
 			ext_ids: optFile(row.ext_ids),
 			seqr_map: optFile(row.seqr_map),
+			cohort_map: optFile(row.cohort_map),
 			mito: optFile(row.mito),
 			sv: optFile(row.sv),
 			// STR VCFs (from stripy_json_to_vcf) need no annotation, they go straight to ValidateMOI

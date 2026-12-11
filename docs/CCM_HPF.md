@@ -214,7 +214,9 @@ Ensure your cohort TOML uses Talos 13 section names (`[RunSmallFiltering]`,
 `HPOFlagging.max_ancestor_descendants`; see `docs/Migration-13.md` and `src/talos/example_config.toml`).
 
 Talos takes a tab-separated input TSV (with optional `history`, `sv`, `sv_annotated`, `mito`, `str`,
-`ext_ids`, `seqr_map` columns):
+`ext_ids`, `seqr_map`, `cohort_map` columns; `cohort_map` is a 2-column TSV/CSV/JSON mapping
+`family_id` to sub-cohort name to add a Cohort filter to the main HTML and write isolated per-cohort
+HTML reports alongside it, grouping unmapped families under `Other`):
 
 ```text
 cohort	path	type	pedigree	config	history

@@ -187,6 +187,17 @@
                             <option value="new">New Candidates</option>
                         </select>
                     </div>
+                    {% if subcohorts|length > 1 %}
+                    <div>
+                        <label for="cohort-filter" class="form-label">Cohort</label>
+                        <select id="cohort-filter" class="form-select form-select-sm" style="max-width: 240px;">
+                            <option value="all" selected>All Cohorts</option>
+                            {% for subcohort in subcohorts %}
+                            <option value="{{ subcohort|e }}">{{ subcohort|e }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    {% endif %}
                     <div>
                         <label class="form-label">Panel confidence / source</label>
                         <div>
@@ -527,6 +538,27 @@
             }
 
             return true;
+        });
+
+        var cohortFilter = $('#cohort-filter');
+
+        $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
+            if (settings.nTable !== $('#variant-table')[0]) {
+                return true;
+            }
+
+            var filterValue = cohortFilter.val();
+            if (!filterValue || filterValue === 'all') {
+                return true;
+            }
+
+            var aoData = settings.aoData[dataIndex];
+            var rowNode = aoData && aoData.nTr;
+            if (!rowNode) {
+                return true;
+            }
+
+            return (rowNode.getAttribute('data-subcohort') || '') === filterValue;
         });
 
         $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
@@ -1004,6 +1036,10 @@
         });
 
         candidateStatusFilter.on('change', function () {
+            table.draw();
+        });
+
+        cohortFilter.on('change', function () {
             table.draw();
         });
 

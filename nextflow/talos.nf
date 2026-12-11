@@ -19,7 +19,7 @@ workflow TALOS {
 		ch_gff
 		ch_ref_genome
 		// one entry per cohort: [cohort, meta], meta being the cohort's row Map as built by TALOS_PIPELINE - pedigree
-		// and config are Paths, the optional history, ext_ids, seqr_map, mito and str are a Path or [], and
+		// and config are Paths, the optional history, ext_ids, seqr_map, cohort_map, mito and str are a Path or [], and
 		// analysis_dir/report_dir are where its results and HTML report are published. has_sv says whether an
 		// entry for this cohort will arrive on ch_sv_annotated
 		ch_meta
@@ -191,7 +191,16 @@ workflow TALOS {
         HPOFlagging.out
             .join(ch_ctx)
             .map { cohort, result_json, panelapp_data, meta ->
-                tuple(cohort, result_json, panelapp_data, meta.config, meta.ext_ids, meta.seqr_map, meta.report_dir)
+                tuple(
+                    cohort,
+                    result_json,
+                    panelapp_data,
+                    meta.config,
+                    meta.ext_ids,
+                    meta.seqr_map,
+                    meta.cohort_map,
+                    meta.report_dir,
+                )
             },
         timestamp,
     )
@@ -199,5 +208,5 @@ workflow TALOS {
     emit:
     	json = HPOFlagging.out
     	// [cohort, html]
-    	html = CreateTalosHTML.out
+    	html = CreateTalosHTML.out.report
 }
