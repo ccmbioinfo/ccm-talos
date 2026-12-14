@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import shutil
 import subprocess
 import sys
@@ -48,12 +49,25 @@ def trim(vcf: str, out: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Merge per-family normalised small-variant VCFs into one cohort VCF.")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--table", type=Path, help="families.tsv with an snv_vcf column (extra columns ignored)")
     parser.add_argument("--list", type=Path)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("inputs", nargs="*")
     args = parser.parse_args()
 
     inputs = list(args.inputs)
+    skipped_families: list[str] = []
+    if args.table:
+        with args.table.open(newline="") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            if "snv_vcf" not in (reader.fieldnames or []):
+                sys.exit(f"{args.table}: missing column 'snv_vcf'")
+            for row in reader:
+                vcf = (row["snv_vcf"] or "").strip()
+                if vcf:
+                    inputs.append(vcf)
+                else:
+                    skipped_families.append((row.get("family_id") or "").strip() or "<unnamed>")
     if args.list:
         inputs += [line.strip() for line in args.list.read_text().splitlines() if line.strip()]
     out = Path(args.out)
@@ -78,6 +92,8 @@ def main() -> None:
                 sys.exit(f"sample {s} is in both {seen[s]} and {vcf}")
             seen[s] = vcf
     qc = [f"inputs: {len(inputs)}, samples: {len(seen)}", f"FORMAT kept: {','.join(KEEP_FORMAT)} (if present); INFO dropped"]
+    if skipped_families:
+        qc.append(f"skipped families without snv_vcf ({len(skipped_families)}): {', '.join(skipped_families)}")
 
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=out.name + ".work.", dir=out.parent))

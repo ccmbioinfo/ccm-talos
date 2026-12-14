@@ -17,6 +17,9 @@ CALLERS = ("pbsv", "dragen-sv", "dragen-cnv", "hificnv", "sawfish")
 CNV_CALLERS = ("dragen-cnv", "hificnv")
 # callers whose FORMAT/CN is Float and is rewritten as Integer (the merge needs one CN type across callers)
 CN_TO_INTEGER = ("hificnv", "sawfish")
+# callers with per-sample read support, written as FORMAT/AD and FORMAT/DP (fix_genotypes -> read_support); the
+# other callers' AD / DP, if any, are removed so the cohort merge has one definition of each
+READ_SUPPORT_CALLERS = ("pbsv", "dragen-sv", "sawfish")
 CANONICAL = [f"chr{c}" for c in list(range(1, 23)) + ["X", "Y"]]
 MIN_SV_LENGTH = 50
 
@@ -40,6 +43,13 @@ OUR_INFO = {
     "SVLEN_LOWER_BOUND": "Number=0,Type=Flag,Description=\"SVLEN is a lower bound: insertion without a full "
                          "length, set from LEFT_SVINSSEQ + RIGHT_SVINSSEQ\"",
     "SV_CALLER": "Number=1,Type=String,Description=\"Caller of the original record (normalize_sv.py --caller)\"",
+}
+# FORMAT fields this script defines for READ_SUPPORT_CALLERS; any existing definition is replaced
+OUR_FORMAT = {
+    "AD": "Number=R,Type=Integer,Description=\"Reads supporting the reference and alternate allele (pbsv and Sawfish "
+          "AD; DRAGEN SV PR + SR, paired plus split reads)\"",
+    "DP": "Number=1,Type=Integer,Description=\"Read depth (pbsv DP; Sawfish and DRAGEN SV: reference + alternate "
+          "reads of AD)\"",
 }
 
 
@@ -227,23 +237,58 @@ def new_genotype(gt: str, cn: str, caller: str) -> str:
     return gt
 
 
+def allele_counts(value: str) -> list[int] | None:
+    """A reference,alternate read-count pair ("3,5") as integers; None if missing or not a pair."""
+    counts = value.split(",")
+    if len(counts) != 2 or not all(c.isdigit() for c in counts):
+        return None
+    return [int(c) for c in counts]
+
+
+def read_support(values: dict[str, str], caller: str) -> tuple[str, str]:
+    """AD (reference,alternate) and DP for one sample, from the fields crg2-pacbio and CPHI-DRAGEN-anno report."""
+    if caller == "sawfish-cnv":
+        return ".", "."                                  # depth-only call: no breakpoint reads
+    if caller == "dragen-sv":
+        # paired-read plus split-read support (CPHI-DRAGEN-anno reports PR and SR); either may be missing
+        pr, sr = allele_counts(values.get("PR", ".")), allele_counts(values.get("SR", "."))
+        ad = None if pr is None and sr is None else [a + b for a, b in zip(pr or [0, 0], sr or [0, 0])]
+    else:
+        ad = allele_counts(values.get("AD", "."))
+    # pbsv writes DP; Sawfish and DRAGEN SV do not, so DP = reference + alternate reads (crg2-pacbio does the same
+    # for Sawfish)
+    dp = values.get("DP", ".") if caller == "pbsv" else "."
+    if not dp.isdigit():
+        dp = str(sum(ad)) if ad else "."
+    return (",".join(map(str, ad)) if ad else "."), dp
+
+
 def fix_genotypes(rec: Record, caller: str, changed: Counter) -> None:
     fmt = rec.fields[8].split(":")
     if "GT" not in fmt:
         raise Drop("no_format_gt")
     gt_i = fmt.index("GT")
     cn_i = fmt.index("CN") if "CN" in fmt else None
+    rec_caller = record_caller(rec, caller)
+    # AD and DP: rewritten for the callers with read support, removed for the others
+    out_fmt = [f for f in fmt if f not in OUR_FORMAT] + (list(OUR_FORMAT) if caller in READ_SUPPORT_CALLERS else [])
     for s in range(9, len(rec.fields)):
         values = rec.fields[s].split(":")
         values += ["."] * (len(fmt) - len(values))       # trailing fields may be left out
         gt, cn = values[gt_i], (values[cn_i] if cn_i is not None else ".")
-        new = new_genotype(gt, cn, record_caller(rec, caller))
+        new = new_genotype(gt, cn, rec_caller)
         if caller in CN_TO_INTEGER and cn_i is not None and cn not in (".", ""):
             values[cn_i] = str(int(float(cn)))           # CN header becomes Integer (values are whole numbers)
         if new != gt:
             changed[f"gt_{gt}_to_{new}"] += 1
             values[gt_i] = new
-        rec.fields[s] = ":".join(values)
+        by_field = dict(zip(fmt, values))
+        if caller in READ_SUPPORT_CALLERS:
+            by_field["AD"], by_field["DP"] = read_support(by_field, rec_caller)
+            if rec_caller != "sawfish-cnv" and by_field["AD"] == "." and "1" in re.split(r"[/|]", values[gt_i]):
+                changed[f"carrier_without_ad_{rec_caller}"] += 1
+        rec.fields[s] = ":".join(by_field[f] for f in out_fmt)
+    rec.fields[8] = ":".join(out_fmt)
 
 
 def fix_record(rec: Record, caller: str, changed: Counter) -> str:
@@ -262,10 +307,15 @@ def fix_header_line(line: str, caller: str) -> list[str]:
     if line.startswith("##INFO=<ID="):
         if line[len("##INFO=<ID="):].split(",", 1)[0] in OUR_INFO:
             return []                       # re-added below with our definition
+    if line.startswith("##FORMAT=<ID="):
+        if line[len("##FORMAT=<ID="):].split(",", 1)[0] in OUR_FORMAT:
+            return []                       # re-added below with our definition (read-support callers only)
     if caller in CN_TO_INTEGER and line.startswith("##FORMAT=<ID=CN,"):
         return [line.replace("Type=Float", "Type=Integer")]
     if line.startswith("#CHROM"):
-        return [f"##INFO=<ID={k},{v}>\n" for k, v in OUR_INFO.items()] + [f"##normalize_sv=<caller={caller}>\n", line]
+        formats = [f"##FORMAT=<ID={k},{v}>\n" for k, v in OUR_FORMAT.items()] if caller in READ_SUPPORT_CALLERS else []
+        return ([f"##INFO=<ID={k},{v}>\n" for k, v in OUR_INFO.items()] + formats
+                + [f"##normalize_sv=<caller={caller}>\n", line])
     return [line]
 
 

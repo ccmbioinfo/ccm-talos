@@ -9,14 +9,12 @@ mkdir -p "$OUTPUT_DIR"
 # Build Docker image from repository root
 docker build \
     --platform linux/amd64 \
-    -f docker/Dockerfile \
-    -t talos:12.3.2 \
+    -t talos:13.0.0 \
     .
 
 # Check installed tools
-docker run --rm --platform linux/amd64 talos:12.3.2 bash -euc '
+docker run --rm --platform linux/amd64 talos:13.0.0 bash -euc '
     python -c "import talos, cyvcf2"
-    command -v run_workflow
     command -v bcftools
     command -v tabix
     command -v echtvar
@@ -24,6 +22,6 @@ docker run --rm --platform linux/amd64 talos:12.3.2 bash -euc '
 '
 
 # Export Docker image
-docker save -o "$OUTPUT_DIR/talos_12.3.2_amd64.tar" talos:12.3.2
+docker save -o "$OUTPUT_DIR/talos_13.0.0_amd64.tar" talos:13.0.0
 
-echo "Saved to $OUTPUT_DIR/talos_12.3.2_amd64.tar"
+echo "Saved to $OUTPUT_DIR/talos_13.0.0_amd64.tar"

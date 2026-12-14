@@ -8,6 +8,7 @@ from itertools import pairwise
 from typing import Any
 
 from loguru import logger
+from packaging.version import Version
 from pydantic import BaseModel, Field, model_validator
 
 from talos.liftover.lift_1_0_0_to_1_0_1 import resultdata as rd_100_to_101
@@ -58,7 +59,8 @@ MIN_HOM = 0.85
 
 # dictionary for translating all the previous aliases for categories to their more descriptive names
 CATEGORY_TRANSLATOR: dict[str, str] = {
-    'avi': 'High AVI score',
+    'avihigh': 'Significant AVI score',
+    'avilow': 'Moderate AVI score',
     '1': 'ClinVar P/LP',
     'clinvarplp': 'ClinVar P/LP',
     'clinvar0star': 'ClinVar 0-star',
@@ -76,11 +78,16 @@ CATEGORY_TRANSLATOR: dict[str, str] = {
     'lofsv': 'LOF SV',
     'bnd': 'Exonic BND',
     'exomiser': 'Exomiser',
-    'str': 'ShortTandemRepeat',
     'regulatorycnv': 'PanelApp Aus Regulatory Region',
+    'str': 'Short Tandem Repeat',
 }
 
 CATEGORY_FLATTENER = re.compile(r'[\W_]+', re.ASCII)
+
+
+def is_version_lower(object_version: str, query_version: str) -> bool:
+    """Quick test to see if an 'X.Y.Z' format version number is lower than a comparison value."""
+    return Version(object_version) <= Version(query_version)
 
 
 def translate_category(cat: str) -> str:
@@ -89,19 +96,6 @@ def translate_category(cat: str) -> str:
     # for full matching we need a comparison that strips out spaces and punctuation
     search_key = CATEGORY_FLATTENER.sub('', cat).lower()
     return CATEGORY_TRANSLATOR.get(search_key, cat)
-
-
-class FileTypes(Enum):
-    """
-    enumeration of permitted input file types
-    """
-
-    HAIL_TABLE = '.ht'
-    MATRIX_TABLE = '.mt'
-    PED = 'ped'
-    VCF = '.vcf'
-    VCF_GZ = '.vcf.gz'
-    VCF_BGZ = '.vcf.bgz'
 
 
 class HpoTerm(BaseModel):
@@ -256,12 +250,13 @@ class VariantCommon(BaseModel):
 
 
 class SampleCallData(BaseModel):
-    """Per-sample call metrics retained for display alongside reportable small variants."""
+    """Per-sample call metrics retained for display alongside reportable small and structural variants."""
 
     # [ref depth, alt depth]
     ad: list[int] | None = None
     dp: int | None = None
     gq: int | None = None
+    cn: int | None = None
 
 
 class SmallVariant(VariantCommon):
@@ -363,6 +358,9 @@ class SmallVariant(VariantCommon):
 class StructuralVariant(VariantCommon):
     """Placeholder for any methods/data specific to Structural Variants."""
 
+    # display-only call metrics (AD/DP/CN) for carriers and their family members (including WT relatives)
+    sample_calls: dict[str, SampleCallData] = Field(default_factory=dict, exclude=True)
+
 
 class ShortTandemRepeat(VariantCommon):
     """Sub-class designed to parse STR VCFs into a suitable common format."""
@@ -406,7 +404,7 @@ class ReportVariant(BaseModel):
     flags: set[str] = Field(default_factory=set)
     gene: str = Field(default_factory=str)
     genotypes: dict[str, str] = Field(default_factory=dict)
-    # AD/DP/GQ for each family member in `genotypes`, small variants only
+    # AD/DP/GQ/CN for each family member in `genotypes` (small and structural variants)
     sample_calls: dict[str, SampleCallData] = Field(default_factory=dict)
     labels: set[str] = Field(default_factory=set)
     panels: ReportPanel = Field(default_factory=ReportPanel)
@@ -433,6 +431,7 @@ class ReportVariant(BaseModel):
     # Retain the highest PanelApp-only confidence separately so reanalysis history can still detect a true
     # Red/Amber -> Green transition when OMIM support is also present.
     max_panelapp_confidence: int | None = None
+
     # log whether there was an increase in panel confidence since the last run
     confidence_increase: bool = Field(default=False)
 
@@ -444,7 +443,7 @@ class ReportVariant(BaseModel):
     @model_validator(mode='after')
     def populate_family_sample_calls(self) -> 'ReportVariant':
         """Copy the transient per-sample call metrics for this family into the serialised result."""
-        if not self.sample_calls and isinstance(self.var_data, SmallVariant):
+        if not self.sample_calls and isinstance(self.var_data, (SmallVariant, StructuralVariant)):
             self.sample_calls = {
                 sample: self.var_data.sample_calls[sample]
                 for sample in self.genotypes
@@ -487,7 +486,7 @@ class GeneDetail(BaseModel):
     panels: set[int] = Field(default_factory=set)
     panel_confidences: dict[int, int] = Field(default_factory=dict)
     # Preserve each panel's MOI so ValidateMOI can derive an inheritance model
-    # from only the panels applicable to an individual participant. 
+    # from only the panels applicable to an individual participant.
     panel_mois: dict[int, str] = Field(default_factory=dict)
 
 
@@ -720,7 +719,6 @@ LIFTOVER_METHODS: dict = {
         '2.1.0_2.2.0': dl_pa_210_to_220,
         '2.2.0_2.3.0': dl_pa_220_to_230,
         '2.3.0_2.4.0': dl_pa_230_to_240,
-        '2.4.0_2.5.0': pa_240_to_250,
     },
     PanelApp: {
         '1.2.0_2.0.0': pa_120_to_200,
@@ -745,7 +743,7 @@ LIFTOVER_METHODS: dict = {
 
 def lift_up_model_version(
     data: dict,
-    model: ResultData | PanelApp | DownloadedPanelApp,
+    model: type[ResultData | PanelApp | DownloadedPanelApp],
 ) -> dict:
     """
     lift over data from one version to another
@@ -789,5 +787,4 @@ def lift_up_model_version(
         if liftover_key in LIFTOVER_METHODS[model]:
             data = LIFTOVER_METHODS[model][liftover_key](data)
         data['version'] = current
-
     return data

@@ -100,6 +100,7 @@
                         <i class="bi bi-star-fill text-primary"></i>
                         Genes that have recently been added to a panel matched to this patient’s HPO terms.
                         </p>
+                        <br>
 
                         <h5>ClinvArbitration</h5>
                         <p class="mb-2">
@@ -107,6 +108,8 @@
                         <a href="https://github.com/populationgenomics/ClinvArbitration" target="_blank">ClinvArbitration</a>.
                         The tool favours clear assignment of pathogenic or benign ratings rather than defaulting to ‘conflicting’.
                         </p>
+                        <br>
+
                         <h5>Flags</h5>
                         <p class="mb-1">
                             <span class="badge text-bg-warning">AB Ratio</span>  allele balance falls outside the expected ranges (≤0.15 overall, outside 0.25–0.75 for hets, or ≤0.85 for homs)
@@ -120,6 +123,7 @@
                         <p class="mb-1">
                             <span class="badge text-bg-warning">Affected female with heterozygous variant in XLR gene</span> for females, we evaluate biallelic genes under a pseudo-dominant model, to detect plausible variants in the event of skewed x-inactivation.
                         </p>
+                        <br>
 
                         <h5>Confidence</h5>
                         <p class="mb-1">
@@ -138,15 +142,7 @@
                             Mixed-source results belong to every applicable filter, so they remain visible when either
                             their PanelApp classification or OMIM is selected.
                         </p>
-
-                        <h5>Local prediction resources</h5>
-                        <p class="mb-0">
-                            When configured, all available SpliceAI2 and AlphaGenome scores are retained for lookup
-                            and reporting. Supporting evidence uses the configured thresholds (defaults: SpliceAI2
-                            summary &gt; 0.1 and AlphaGenome AVI PHRED ≥ 40). Scores that do not pass those thresholds
-                            do not add a supporting category, but remain visible for candidates selected through
-                            other evidence.
-                        </p>
+                        <br>
 
                         <h5>Evidence Updates</h5>
                         <p class="mb-1">
@@ -191,6 +187,17 @@
                             <option value="new">New Candidates</option>
                         </select>
                     </div>
+                    {% if subcohorts|length > 1 %}
+                    <div>
+                        <label for="cohort-filter" class="form-label">Cohort</label>
+                        <select id="cohort-filter" class="form-select form-select-sm" style="max-width: 240px;">
+                            <option value="all" selected>All Cohorts</option>
+                            {% for subcohort in subcohorts %}
+                            <option value="{{ subcohort|e }}">{{ subcohort|e }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    {% endif %}
                     <div>
                         <label class="form-label">Panel confidence / source</label>
                         <div>
@@ -202,12 +209,12 @@
                                 <input class="form-check-input conf-filter" type="checkbox" id="conf-2" value="2">
                                 <label class="form-check-label" for="conf-2">🟡 Amber</label>
                             </div>
-                        </div>
-                        <div>
                             <div class="form-check form-check-inline">
                                 <input class="form-check-input conf-filter" type="checkbox" id="conf-1" value="1">
                                 <label class="form-check-label" for="conf-1">🔴 Red</label>
                             </div>
+                        </div>
+                        <div>
                             <div class="form-check form-check-inline">
                                 <input class="form-check-input conf-filter" type="checkbox" id="conf-4" value="4" checked>
                                 <label class="form-check-label" for="conf-4">🟣 OMIM</label>
@@ -369,8 +376,6 @@
                    '&hg=38&distance=' + distance + '&mask=' + mask + '&precomputed=0';
         }
 
-        // Numeric score/distance, or null when missing. echtvar's missing marker (-2147483648) reaches the VCF
-        // rounded to about -2147480064, so treat anything at or below -1e9 as missing.
         function scoreOrNull(value) {
             if (value === undefined || value === null || value === 'missing' || value === '.') {
                 return null;
@@ -379,23 +384,23 @@
             return (isNaN(number) || number <= -1e9) ? null : number;
         }
 
-        // the SpliceAI2 component(s) matching the summary score, e.g. "donor loss, +4 bp"
+        // the SpliceAI2 component(s) matching the summary score, e.g. "donor loss" (plus distance if encoded)
         function spliceAi2Details(info, summaryScore) {
-            if (!(summaryScore > 0)) {
+            if (summaryScore === null || Math.abs(summaryScore) <= 0) {
                 return '';
             }
             var components = [
-                ['donor gain', 'spliceai2_donor_gain_score', 'spliceai2_donor_gain_distance'],
-                ['donor loss', 'spliceai2_donor_loss_score', 'spliceai2_donor_loss_distance'],
-                ['acceptor gain', 'spliceai2_acceptor_gain_score', 'spliceai2_acceptor_gain_distance'],
-                ['acceptor loss', 'spliceai2_acceptor_loss_score', 'spliceai2_acceptor_loss_distance']
+                ['donor gain', 'donor_gain', 'spliceai2_donor_gain_score', 'donor_gain_distance', 'spliceai2_donor_gain_distance'],
+                ['donor loss', 'donor_loss', 'spliceai2_donor_loss_score', 'donor_loss_distance', 'spliceai2_donor_loss_distance'],
+                ['acceptor gain', 'acceptor_gain', 'spliceai2_acceptor_gain_score', 'acceptor_gain_distance', 'spliceai2_acceptor_gain_distance'],
+                ['acceptor loss', 'acceptor_loss', 'spliceai2_acceptor_loss_score', 'acceptor_loss_distance', 'spliceai2_acceptor_loss_distance']
             ];
             return components.filter(function(component) {
-                var componentScore = scoreOrNull(info[component[1]]);
-                return componentScore !== null && Math.abs(componentScore - summaryScore) <= 0.000001;
+                var componentScore = scoreOrNull(info[component[1]] !== undefined ? info[component[1]] : info[component[2]]);
+                return componentScore !== null && Math.abs(Math.abs(componentScore) - Math.abs(summaryScore)) <= 0.005;
             }).map(function(component) {
-                var distance = scoreOrNull(info[component[2]]);
-                if (distance === null) {
+                var distance = scoreOrNull(info[component[3]] !== undefined ? info[component[3]] : info[component[4]]);
+                if (distance === null || Math.abs(distance) >= 32760) {
                     return component[0];
                 }
                 distance = Math.round(distance);
@@ -535,6 +540,27 @@
             return true;
         });
 
+        var cohortFilter = $('#cohort-filter');
+
+        $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
+            if (settings.nTable !== $('#variant-table')[0]) {
+                return true;
+            }
+
+            var filterValue = cohortFilter.val();
+            if (!filterValue || filterValue === 'all') {
+                return true;
+            }
+
+            var aoData = settings.aoData[dataIndex];
+            var rowNode = aoData && aoData.nTr;
+            if (!rowNode) {
+                return true;
+            }
+
+            return (rowNode.getAttribute('data-subcohort') || '') === filterValue;
+        });
+
         $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
             if (settings.nTable !== $('#variant-table')[0]) {
                 return true;
@@ -615,11 +641,15 @@
         if (rowData.variantType === 'StructuralVariant' && variantData.info) {
             var svLen = variantData.info.svlen;
             var svType = variantData.info.svtype;
+            var svCaller = variantData.info.sv_caller;
             if (svType) {
                 html += '<dt class="col-sm-4">Structural details</dt><dd class="col-sm-8">';
                 html += escapeHtml(String(svType));
                 if (svLen !== undefined && svLen !== null) {
                     html += ' ' + escapeHtml(String(svLen)) + 'bp';
+                }
+                if (svCaller) {
+                    html += ' (' + escapeHtml(String(svCaller)) + ')';
                 }
                 html += '</dd>';
             }
@@ -651,12 +681,12 @@
                     }
                     html += 'gnomAD 4.1: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(gnomadId) + '?dataset=gnomad_r4" target="_blank"> AC:' + escapeHtml(String(variantData.info.gnomad_ac)) + ' AF: ' + escapeHtml(String(gnomadAf)) + '</a>';
                 } else if (rowData.variantType === 'StructuralVariant' && variantData.info.gnomad_key) {
-                    var svAfVal = variantData.info['gnomad_v2.1_sv_af'];
+                    var svAfVal = variantData.info.gnomad_sv_af;
                     var svAf = 'N/A';
                     if (svAfVal !== undefined && svAfVal !== null && !isNaN(parseFloat(svAfVal))) {
                         svAf = parseFloat(svAfVal).toFixed(5);
                     }
-                    html += 'gnomAD v2.1: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(String(variantData.info.gnomad_key)) + '?dataset=gnomad_sv_r2_1" target="_blank">' + escapeHtml(String(svAf)) + '</a>';
+                    html += 'gnomAD 4.1 SV: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(String(variantData.info.gnomad_key)) + '?dataset=gnomad_sv_r4" target="_blank">AF: ' + escapeHtml(String(svAf)) + '</a>';
                 }
             }
             html += '</dd>';
@@ -666,12 +696,11 @@
                 if (variantData.info.alpha_missense_max && variantData.info.alpha_missense_max !== 'missing') {
                     html += 'AlphaMissense: ' + parseFloat(variantData.info.alpha_missense_max).toFixed(2) + '<br>';
                 }
-                // missing scores are hidden, as for AlphaMissense
-                var aviScore = scoreOrNull(variantData.info.avi_score);
+                var aviScore = scoreOrNull(variantData.info.avi_phred);
                 if (aviScore !== null) {
-                    html += 'AlphaGenome AVI PHRED: ' + aviScore.toFixed(2) + '<br>';
+                    html += 'AG AVI (PHRED): ' + aviScore.toFixed(2) + '<br>';
                 }
-                var spliceAiScore = scoreOrNull(variantData.info.splice_ai_delta);
+                var spliceAiScore = scoreOrNull(variantData.info.spliceai2_summary_score);
                 if (spliceAiScore !== null) {
                     var variantRef = {
                         chrom: rowData.variantCoords.split(':')[0],
@@ -679,12 +708,8 @@
                         ref: variantData.coordinates ? variantData.coordinates.ref : '',
                         alt: variantData.coordinates ? variantData.coordinates.alt : ''
                     };
-                    var isSpliceAi2 = variantData.info.spliceai2_summary_score !== undefined;
-                    html += (isSpliceAi2 ? 'SpliceAI2 summary' : 'SpliceAI') + ': <a href="' + spliceAiUrl(variantRef) + '" target="_blank">' + spliceAiScore.toFixed(2) + '</a>';
-                    var spliceAiDetails = isSpliceAi2 ? spliceAi2Details(variantData.info, scoreOrNull(variantData.info.spliceai2_summary_score)) : '';
-                    if (!isSpliceAi2 && variantData.info.splice_ai_csq && !['missing', 'No_consequence'].includes(variantData.info.splice_ai_csq)) {
-                        spliceAiDetails = variantData.info.splice_ai_csq;
-                    }
+                    html += 'SpliceAI2: <a href="' + spliceAiUrl(variantRef) + '" target="_blank">' + spliceAiScore.toFixed(2) + '</a>';
+                    var spliceAiDetails = spliceAi2Details(variantData.info, spliceAiScore);
                     if (spliceAiDetails) {
                         html += ' (' + escapeHtml(spliceAiDetails) + ')';
                     }
@@ -821,12 +846,27 @@
                     html += escapeHtml(familyDisplay[sampleId]) + ' - ' + escapeHtml(genotypes[sampleId]);
                     var call = sampleCalls[sampleId];
                     if (call) {
-                        var callDetails = [
-                            'AD: ' + (Array.isArray(call.ad) ? call.ad.join(',') : 'NA'),
-                            'DP: ' + (call.dp !== undefined && call.dp !== null ? String(call.dp) : 'NA'),
-                            'GQ: ' + (call.gq !== undefined && call.gq !== null ? String(call.gq) : 'NA')
-                        ];
-                        html += ' | ' + escapeHtml(callDetails.join(' | '));
+                        var callDetails = [];
+                        if (rowData.variantType === 'StructuralVariant') {
+                            if (Array.isArray(call.ad)) {
+                                callDetails.push('AD(ref/alt): ' + call.ad.join(','));
+                            }
+                            if (call.dp !== undefined && call.dp !== null) {
+                                callDetails.push('DP: ' + String(call.dp));
+                            }
+                            if (call.cn !== undefined && call.cn !== null) {
+                                callDetails.push('CN: ' + String(call.cn));
+                            }
+                        } else {
+                            callDetails = [
+                                'AD(ref/alt): ' + (Array.isArray(call.ad) ? call.ad.join(',') : 'NA'),
+                                'DP: ' + (call.dp !== undefined && call.dp !== null ? String(call.dp) : 'NA'),
+                                'GQ: ' + (call.gq !== undefined && call.gq !== null ? String(call.gq) : 'NA')
+                            ];
+                        }
+                        if (callDetails.length > 0) {
+                            html += ' | ' + escapeHtml(callDetails.join(' | '));
+                        }
                     }
                     html += '<br>';
                 }
@@ -996,6 +1036,10 @@
         });
 
         candidateStatusFilter.on('change', function () {
+            table.draw();
+        });
+
+        cohortFilter.on('change', function () {
             table.draw();
         });
 

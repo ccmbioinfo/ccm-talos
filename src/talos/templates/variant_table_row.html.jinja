@@ -18,6 +18,7 @@
     data-has-phenotype="{{ 1 if variant.forced_matches or variant.phenotype_matches or variant.pheno_matches else 0 }}"
     data-candidate-status="{{ variant.candidate_status }}"
     data-panel-categories="{{ variant.panel_categories|sort|join(',') }}"
+    data-subcohort="{{ sample.subcohort|default('', true)|e }}"
 >
     <td style="white-space: nowrap" class="details-control">
         {# Individual ID - Click to expand details #}
@@ -32,6 +33,9 @@
         {% endif %}
         {% if sample.family_id %}
             <br><span class="text-muted">Family: {{ sample.family_id|e }}</span>
+        {% endif %}
+        {% if sample.subcohort %}
+            <br><span class="text-muted">Cohort: {{ sample.subcohort|e }}</span>
         {% endif %}
         {% if sample.name != sample.ext_id %}
             <br><span class="text-muted">({{ sample|e }})</span>
@@ -55,6 +59,22 @@
             Alt/DP: {{ call.ad[1] if call.ad is not none else 'NA' }}/{{ call.dp if call.dp is not none else 'NA' }}
             | GQ: {{ call.gq if call.gq is not none else 'NA' }}
         </small>
+        {% elif variant.var_type == 'StructuralVariant' %}
+        {% set call = variant.proband_call %}
+        {% set sv_parts = [] %}
+        {% if variant.var_data.info and variant.var_data.info.sv_caller %}
+            {% set _ = sv_parts.append(variant.var_data.info.sv_caller) %}
+        {% endif %}
+        {% if call and (call.ad is not none or call.dp is not none) %}
+            {% set _ = sv_parts.append('Alt/DP: ' ~ (call.ad[1] if call.ad is not none else 'NA') ~ '/' ~ (call.dp if call.dp is not none else 'NA')) %}
+        {% endif %}
+        {% if call and call.cn is not none %}
+            {% set _ = sv_parts.append('CN: ' ~ call.cn) %}
+        {% endif %}
+        {% if sv_parts %}
+        <br>
+        <small class="text-muted">{{ sv_parts | join(' | ') | e }}</small>
+        {% endif %}
         {% endif %}
         {% if variant.var_type == 'SmallVariant' and variant.var_data.info %}
         {% set gnomad_url = 'https://gnomad.broadinstitute.org/variant/' ~ (variant|urlencode) ~ '?dataset=gnomad_r4' %}
@@ -68,7 +88,7 @@
         {% elif variant.var_type == 'StructuralVariant' and variant.var_data.info and variant.var_data.info.gnomad_key %}
         <br>
         <small class="text-muted">
-            gnomAD v2.1: <a href="https://gnomad.broadinstitute.org/variant/{{variant.var_data.info.gnomad_key|urlencode}}?dataset=gnomad_sv_r2_1" target="_blank">{{ variant.var_data.info['gnomad_v2.1_sv_af'] | round(4) }}</a>
+            gnomAD v4 SV AF: <a href="https://gnomad.broadinstitute.org/variant/{{variant.var_data.info.gnomad_key|urlencode}}?dataset=gnomad_sv_r4" target="_blank">{{ variant.var_data.info.gnomad_sv_af | round(4) }}</a>
         </small>
         {% endif %}
     </td>
@@ -133,8 +153,8 @@
     </td>
     <td>
         {# First Tagged #}
-        {{ variant.first_tagged }} {% for emoji in variant.new_emojis %}
-            {{ emoji|e }}
+        {{ variant.first_tagged }}{% for emoji, description in variant.new_emojis %}
+            <span data-bs-toggle="tooltip" data-bs-placement="top" data-bs-title="{{ description|e }}">{{ emoji|e }}</span>
         {% endfor %}
     </td>
     <td>

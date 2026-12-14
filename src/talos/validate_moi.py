@@ -46,6 +46,7 @@ from talos.utils import (
     canonical_contigs_from_vcf,
     find_comp_hets,
     gather_gene_dict_from_contig,
+    gather_gene_dict_from_mito,
     generate_summary_stats,
     polish_exomiser_results,
     read_json_from_path,
@@ -149,7 +150,8 @@ def set_up_moi_filters(panelapp_data: PanelApp, pedigree: PedigreeParser) -> dic
     # Iterate over all genes and PanelApp CNV regions. New panel data retains per-panel MOI, allowing
     # participants to be grouped by only their applicable panels. Older panel
     # JSON falls back to the historical cohort-wide gene MOI.
-    for gene_data in [*panelapp_data.genes.values(), *panelapp_data.regions.values()]:
+    entities: list[GeneDetail | RegionDetail] = [*panelapp_data.genes.values(), *panelapp_data.regions.values()]
+    for gene_data in entities:
         target_mois = set(participant_moi_groups(gene_data, panelapp_data.participants)) or {gene_data.moi}
         for gene_moi in target_mois:
             if gene_moi not in moi_dictionary:
@@ -350,7 +352,7 @@ def count_families(pedigree: PedigreeParser) -> dict:
         trios = [
             member
             for member in family_members
-            if member.is_affected and member.mother_id is not None and member.father_id is not None
+            if member.is_affected and member.mother_id not in (0, None) and member.father_id not in (0, None)
         ]
 
         # count family size, based only on samples in the variant data
@@ -578,6 +580,21 @@ def main(
             result_list.extend(
                 apply_moi_to_variants(
                     variant_dict=contig_dict,
+                    moi_lookup=moi_lookup,
+                    panelapp_data=panelapp,
+                    pedigree=ped,
+                ),
+            )
+
+        # mito variants come only from the dedicated mito VCF, independent of the small-variant VCF's contigs
+        if 'mito' in source_vcfs:
+            result_list.extend(
+                apply_moi_to_variants(
+                    variant_dict=gather_gene_dict_from_mito(
+                        source_vcfs['mito'],
+                        ped_samples=ped_samples,
+                        family_members_by_sample=family_members_by_sample,
+                    ),
                     moi_lookup=moi_lookup,
                     panelapp_data=panelapp,
                     pedigree=ped,

@@ -16,7 +16,8 @@ from pathlib import Path
 
 KEEP_INFO = ["SVTYPE", "SVLEN", "END", "CHR2", "END2", "CIPOS", "CIEND", "IMPRECISE", "MATEID",
              "SVLEN_LOWER_BOUND", "SV_CALLER"]
-KEEP_FORMAT = ["GT", "CN"]
+# AD / DP: per-sample read support, defined the same way for every caller by normalize_sv.py (CNV callers have none)
+KEEP_FORMAT = ["GT", "CN", "AD", "DP"]
 
 # truvari executable: $TRUVARI if set, else "truvari" on PATH (on HPF: /hpf/tools/alma8/truvari/5.1.1/bin/truvari)
 TRUVARI = os.environ.get("TRUVARI", "truvari")
@@ -110,27 +111,36 @@ def vcf_samples(vcf: Path) -> list[str]:
 
 # --------------------------------------------------------------------------------------------- inputs
 
-def read_table(path: Path) -> list[dict]:
-    """Families from the table, with their VCFs, VCF sample order and sex per sample."""
+def read_table(path: Path) -> tuple[list[dict], list[str]]:
+    """Families from the table with at least one SV/CNV VCF, plus skipped family IDs."""
     with path.open(newline="") as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
-    missing = {"family_id", "sv_vcf", "cnv_vcf", "ped"} - set(rows[0] if rows else {})
+        reader = csv.DictReader(handle, delimiter="\t")
+        fieldnames = set(reader.fieldnames or [])
+        rows = list(reader)
+    missing = {"family_id", "ped"} - fieldnames
     if missing:
         sys.exit(f"{path}: missing columns {sorted(missing)}")
+    if not ({"sv_vcf", "cnv_vcf"} & fieldnames):
+        sys.exit(f"{path}: need at least one of 'sv_vcf' or 'cnv_vcf' columns")
 
-    families, seen = [], {}
+    families, skipped, seen = [], [], {}
     for row in rows:
-        fam = row["family_id"]
-        vcfs = [Path(row[c]) for c in ("sv_vcf", "cnv_vcf") if row[c]]
+        fam = (row["family_id"] or "").strip()
+        vcfs = [Path((row.get(c) or "").strip()) for c in ("sv_vcf", "cnv_vcf") if (row.get(c) or "").strip()]
         if not vcfs:
-            sys.exit(f"{fam}: neither sv_vcf nor cnv_vcf given")
-        for f in vcfs + [Path(row["ped"])]:
+            skipped.append(fam)
+            continue
+        ped_cell = (row["ped"] or "").strip()
+        if not ped_cell:
+            sys.exit(f"{fam}: missing ped path")
+        ped_path = Path(ped_cell)
+        for f in vcfs + [ped_path]:
             if not f.is_file():
                 sys.exit(f"{fam}: file not found: {f}")
 
         # sex from the PED: column 2 sample, column 5 sex
         sex = {}
-        for line in Path(row["ped"]).read_text().splitlines():
+        for line in ped_path.read_text().splitlines():
             fields = line.split()
             if len(fields) >= 5 and not line.startswith("#"):
                 sex[fields[1]] = {"1": "male", "2": "female"}.get(fields[4], "unknown")
@@ -142,12 +152,14 @@ def read_table(path: Path) -> list[dict]:
                 sys.exit(f"{fam}: {vcfs[0]} and {v} hold different samples")
         for s in order:
             if s not in sex:
-                sys.exit(f"{fam}: VCF sample {s} is not in {row['ped']}")
+                sys.exit(f"{fam}: VCF sample {s} is not in {ped_path}")
             if s in seen:
                 sys.exit(f"sample {s} is in both {seen[s]} and {fam}")
             seen[s] = fam
         families.append({"id": fam, "vcfs": vcfs, "samples": order, "sex": {s: sex[s] for s in order}})
-    return families
+    if not families:
+        sys.exit(f"{path}: no families have an sv_vcf or cnv_vcf")
+    return families, skipped
 
 
 # --------------------------------------------------------------------------------------------- steps
@@ -289,13 +301,16 @@ def main() -> None:
         if shutil.which(tool) is None:
             sys.exit(f"{tool} not on PATH")
 
-    families = read_table(args.table)
+    families, skipped = read_table(args.table)
     sex_of = {s: x for fam in families for s, x in fam["sex"].items()}
     qc = [f"families: {len(families)}, samples: {len(sex_of)} "
           f"(male {sum(x == 'male' for x in sex_of.values())}, female {sum(x == 'female' for x in sex_of.values())}, "
           f"unknown sex - in AF but not AF_MALE/AF_FEMALE: {sum(x == 'unknown' for x in sex_of.values())})",
           f"truvari pass 1: {' '.join(PASS1)}",
           f"truvari pass 2 (DEL/DUP >= {PASS2_MIN_SIZE} bp): {' '.join(PASS2)}"]
+    if skipped:
+        qc.append(f"skipped families without sv_vcf/cnv_vcf ({len(skipped)}): {', '.join(skipped)}")
+    qc_header_len = len(qc)
     print("\n".join(qc))
 
     Path(out).parent.mkdir(parents=True, exist_ok=True)
@@ -353,7 +368,7 @@ def main() -> None:
         shutil.rmtree(work, ignore_errors=True)
 
     Path(out + ".qc.txt").write_text("\n".join(qc) + "\n")
-    print("\n".join(qc[3:]))
+    print("\n".join(qc[qc_header_len:]))
     print(f"Wrote {out}.vcf.gz")
 
 

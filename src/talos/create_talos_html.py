@@ -37,7 +37,7 @@ from talos.models import (
 )
 from talos.omim_panel import OMIM_CONFIDENCE
 from talos.static_values import get_evidence_date
-from talos.utils import read_json_from_path
+from talos.utils import generate_summary_stats, read_json_from_path
 
 JINJA_TEMPLATE_DIR = Path(__file__).absolute().parent / 'templates'
 MIN_REPORT_SIZE: int = 10
@@ -50,9 +50,8 @@ MAX_INDEL_LEN: int = 10
 KNOWN_YEAR_PREFIX = re.compile(r'\d{2}\D')
 CDNA_SQUASH = re.compile(r'(?P<type>ins|del)(?P<bases>[ACGT]+)$')
 MEAN_SLASH_SAMPLE = 'Mean/sample'
-
-# reactive to different versions of gnomAD
-GNOMAD_POP = config_retrieve(['RunHailFilteringSv', 'gnomad_population'], 'gnomad_v4.1')
+OTHER_COHORT = 'Other'
+SAFE_FILENAME_CHARS = re.compile(r'[^A-Za-z0-9._-]+')
 
 # emoji source https://tools.picsart.com/text/emojis/
 CONFIDENCE_EMOJI: dict[int, str] = {4: '🟣', 3: '🟢', 2: '🟡', 1: '🔴'}
@@ -65,7 +64,22 @@ REASON_EMOJIS = {
     'pheno': '🎯',
     'green': '🚦',
 }
-GNOMAD_SV_KEY = f'{GNOMAD_POP}_sv_svid'
+REASON_EMOJI_DESCRIPTIONS = {
+    'new': 'Additional category assigned in this run',
+    'clinvar': 'ClinVar star count increased',
+    'pheno': 'Newly phenotype-matched',
+    'green': 'Newly Green in PanelApp',
+}
+
+# the labelled SV VCF's gnomAD SV ID (run_sv_filtering writes gnomad_sv_ID; INFO keys are lowercased on read)
+GNOMAD_SV_KEY = 'gnomad_sv_id'
+# SVAFotate IDs look like gnomAD-SV_v3_DEL_chr1_143f6519; the gnomAD browser wants DEL_chr1_143f6519
+GNOMAD_SV_ID_PREFIX = re.compile(r'^gnomAD-SV_v\d+_')
+
+
+def gnomad_sv_browser_id(svid: str) -> str:
+    """The gnomAD browser's ID for an SVAFotate gnomAD SV ID: gnomAD-SV_v3_DEL_chr1_143f6519 -> DEL_chr1_143f6519"""
+    return GNOMAD_SV_ID_PREFIX.sub('', svid)
 
 
 def parse_ids_from_file(ext_id_file: str | None) -> dict[str, str] | None:
@@ -124,6 +138,129 @@ def known_date_prefix_check(all_results: ResultData, external_id_map: dict[str, 
 
     logger.info(f'Sample distribution by prefix: {dict(known_prefixes)}')
     return sorted(known_prefixes.keys())
+
+
+def parse_cohort_map(cohort_map_file: str | None) -> dict[str, str] | None:
+    """
+    Read a mapping of family ID -> sub-cohort name from a JSON, TSV, or CSV file.
+    Skips blank lines, comment lines starting with '#', and an optional header row.
+    """
+    if cohort_map_file is None:
+        return None
+    file_as_path = to_anypath(cohort_map_file)
+    if not file_as_path.exists():
+        logger.warning(f'Cohort map file {cohort_map_file} does not exist or was not accessible, skipping')
+        return None
+
+    cohort_mapping: dict[str, str] = {}
+    suffix = file_as_path.suffix.lower()
+    if suffix == '.json':
+        raw = read_json_from_path(cohort_map_file)
+        if not isinstance(raw, dict):
+            raise ValueError(f'Expected a dictionary in {cohort_map_file}, got {type(raw)}')
+        for family_id, subcohort in raw.items():
+            fam = str(family_id).strip()
+            coh = str(subcohort).strip() if subcohort is not None else ''
+            if fam and coh:
+                cohort_mapping[fam] = coh
+    elif suffix in ['.tsv', '.csv']:
+        delimiter = ',' if suffix == '.csv' else '\t'
+        header_family_cols = {'family', 'family_id', 'fid'}
+        header_cohort_cols = {'cohort', 'subcohort', 'sub_cohort', 'group', 'study', 'project'}
+        seen_first_row = False
+        with file_as_path.open(encoding='utf-8') as handle:
+            for line in handle:
+                stripped = line.strip()
+                if not stripped or stripped.startswith('#'):
+                    continue
+                parts = [part.strip() for part in line.rstrip('\r\n').split(delimiter)]
+                if len(parts) < 2:
+                    raise ValueError(f'Expected at least two columns in {cohort_map_file}, got {len(parts)}')
+                family_id, subcohort = parts[0], parts[1]
+                if not seen_first_row:
+                    seen_first_row = True
+                    if family_id.lower() in header_family_cols and subcohort.lower() in header_cohort_cols:
+                        continue
+                if family_id and subcohort:
+                    cohort_mapping[family_id] = subcohort
+    else:
+        raise ValueError(
+            f'Unsupported file format: {cohort_map_file} - expected JSON, TSV or CSV, with correct extension.',
+        )
+
+    return cohort_mapping
+
+
+def _sanitize_cohort_filename(subcohort: str) -> str:
+    """Convert a sub-cohort name into a filesystem-safe filename token."""
+    return SAFE_FILENAME_CHARS.sub('_', subcohort).strip('._') or 'cohort'
+
+
+def _compute_subcohort_family_breakdown(sub_results: dict[str, Any]) -> dict[str, int]:
+    """Compute family size, sex, and affected counts for the families present in a sub-cohort."""
+    breakdown: dict[str, int] = defaultdict(int)
+    seen_families: set[str] = set()
+    for sample_id, content in sub_results.items():
+        family_id = content.metadata.family_id or sample_id
+        if family_id in seen_families:
+            continue
+        seen_families.add(family_id)
+        members = content.metadata.members
+        breakdown[str(len(members))] += 1
+        for member in members.values():
+            sex_val = member.sex.value if hasattr(member.sex, 'value') else str(member.sex)
+            breakdown[sex_val] += 1
+            if member.affected:
+                breakdown['affected'] += 1
+    return dict(breakdown)
+
+
+def split_data_by_cohort_map(
+    all_results: ResultData,
+    cohort_map: dict[str, str],
+    output_filepath: str,
+) -> list[tuple[ResultData, str, str]]:
+    """
+    Split a combined ResultData into per-subcohort ResultData subsets using a family_id -> subcohort mapping.
+    Families absent from `cohort_map` are assigned to 'Other'.
+    """
+    grouped: dict[str, dict[str, Any]] = defaultdict(dict)
+    for sample_id, content in all_results.results.items():
+        subcohort = cohort_map.get(content.metadata.family_id, OTHER_COHORT)
+        grouped[subcohort][sample_id] = content
+
+    ordered_subcohorts = sorted(grouped.keys(), key=lambda name: (name == OTHER_COHORT, name.lower()))
+    output_path = Path(output_filepath)
+    used_tokens: set[str] = set()
+    return_results: list[tuple[ResultData, str, str]] = []
+
+    for subcohort in ordered_subcohorts:
+        sub_results = grouped[subcohort]
+        sub_meta = all_results.metadata.model_copy(deep=True)
+        sub_meta.family_breakdown = _compute_subcohort_family_breakdown(sub_results)
+        this_rd = ResultData(
+            metadata=sub_meta,
+            results=sub_results,
+            version=all_results.version,
+        )
+        generate_summary_stats(this_rd)
+        this_rd.metadata.unused_ext_labels = [
+            entry for entry in this_rd.metadata.unused_ext_labels if entry.get('sample') in sub_results
+        ]
+
+        base_token = _sanitize_cohort_filename(subcohort)
+        token = base_token
+        suffix_idx = 2
+        while token.lower() in used_tokens:
+            token = f'{base_token}_{suffix_idx}'
+            suffix_idx += 1
+        used_tokens.add(token.lower())
+
+        sub_output = str(output_path.parent / f'{output_path.stem}_{token}{output_path.suffix}')
+        logger.info(f'Found {len(this_rd.results)} samples in sub-cohort {subcohort!r}')
+        return_results.append((this_rd, sub_output, subcohort))
+
+    return return_results
 
 
 def split_data_into_sub_reports(
@@ -200,6 +337,7 @@ class HTMLBuilder:
         link_engine: 'LinkEngine | None' = None,
         ext_id_map: dict[str, str] | None = None,
         ext_labels: dict | None = None,
+        cohort_map: dict[str, str] | None = None,
     ):
         """
         Args:
@@ -209,12 +347,14 @@ class HTMLBuilder:
             link_engine (LinkEngine, optional): the link engine to generate hyperlinks with
             ext_id_map (dict[str, str], optional): a mapping of sample IDs to external IDs, optional
             ext_labels (dict | None): a nested dictionary of sample IDs, variant identifiers, and labels, or None
+            cohort_map (dict[str, str] | None): optional mapping of family IDs to sub-cohort names
         """
 
         if ext_id_map is None:
             logger.info('No External IDs were provided, using Sample names as IDs')
 
         self.ext_id_map = ext_id_map or {}
+        self.cohort_map = cohort_map
 
         # ID to use if this is a subset report
         self.subset_id = subset_id
@@ -280,6 +420,10 @@ class HTMLBuilder:
                 ),
             )
         self.samples.sort(key=lambda x: x.ext_id)
+        self.subcohorts: list[str] = sorted(
+            {sample.subcohort for sample in self.samples if sample.variants and sample.subcohort},
+            key=lambda name: (name == OTHER_COHORT, name.lower()),
+        )
 
     # get_summary_stats has been replaced by summary data in results.metadata
 
@@ -329,7 +473,7 @@ class HTMLBuilder:
         else:
             long_read = None
 
-        extra_detail = ', '.join(x for x in [dataset, seq_type, long_read] if x)
+        extra_detail = ', '.join(x for x in [self.subset_id, dataset, seq_type, long_read] if x)
 
         meta_tables_raw = self.read_metadata()
         meta_tables = {
@@ -397,6 +541,7 @@ class HTMLBuilder:
             'index_path': f'../{Path(output_filepath).name}',
             'run_datetime': self.metadata.run_datetime,
             'samples': self.samples,
+            'subcohorts': self.subcohorts,
             'report_title': f'Talos Report: {extra_detail}',
             # 'solved': self.solved,
             'type': 'whole_cohort',
@@ -439,6 +584,9 @@ class Sample:
         self.metadata = metadata
         self.name = name
         self.family_id = metadata.family_id
+        self.subcohort: str | None = (
+            html_builder.cohort_map.get(self.family_id, OTHER_COHORT) if html_builder.cohort_map is not None else None
+        )
         self.family_members = metadata.members
         self.phenotypes = metadata.phenotypes
         self.ext_id = html_builder.ext_id_map.get(name, name)
@@ -590,7 +738,8 @@ class Variant:
 
             return f'{self.ref}->{self.alt}'
         if isinstance(self.var_data, StructuralVariant):
-            return f'{self.var_data.info["svtype"]} {self.var_data.info["svlen"]}bp'
+            info = self.var_data.info
+            return f'{info["svtype"]} {info["svlen"]}bp' if 'svlen' in info else info['svtype']
 
         if isinstance(self.var_data, ShortTandemRepeat):
             locus = self.var_data.locus or self.var_data.info.get('locus')
@@ -608,6 +757,7 @@ class Variant:
         self.alt = report_variant.var_data.coordinates.alt
         self.change = self.get_var_change()
         self.categories = report_variant.categories
+        # date-related attributes
         self.first_tagged: str = report_variant.first_tagged
         self.evidence_updated: str = report_variant.evidence_last_updated
         # 'new', 'updated' or 'unchanged', plus the emojis explaining any update
@@ -615,6 +765,7 @@ class Variant:
             vardata=report_variant,
             run_date=html_builder.run_date,
         )
+
         self.support_vars = report_variant.support_vars
         self.warning_flags = report_variant.flags
         # these are the panel IDs which are matched based on HPO matching in PanelApp
@@ -629,7 +780,7 @@ class Variant:
 
         self.reasons = report_variant.reasons
         self.genotypes = report_variant.genotypes
-        # per-family-member AD/DP/GQ (small variants only; empty for older results), and the proband's own call
+        # per-family-member AD/DP/GQ/CN (small and structural variants; empty for older results), and the proband's own call
         self.sample_calls = report_variant.sample_calls
         self.proband_call = self.sample_calls.get(report_variant.sample)
         self.ext_labels = ext_labels
@@ -664,7 +815,7 @@ class Variant:
                 gene_panelapp_entry = html_builder.panelapp.regions[gene_id]
                 # carried in the variant data, for display in the expanded row details
                 self.var_data.info['panelapp_region'] = gene_panelapp_entry.model_dump(mode='json')
-                # observed overlap, calculated as in RunHailFilteringSv
+                # observed overlap, calculated as in run_sv_filtering
                 cnv_start, cnv_end = self.var_data.coordinates.pos, int(self.var_data.info['end'])
                 region = gene_panelapp_entry
                 overlap = min(cnv_end, region.end) - max(cnv_start, region.start)
@@ -703,13 +854,8 @@ class Variant:
                 self.new_in_base_panel = True
 
             # now draw the rest of the owl
-            self.new_panels.update(
-                {
-                    f'{html_builder.panelapp.metadata[pid]}({pid})'
-                    for pid in new_panels.intersection(match_ids)
-                    if pid in html_builder.panelapp.metadata
-                },
-            )
+            names = report_variant.panels.matched | report_variant.panels.forced
+            self.new_panels.update({f'{names[pid]}({pid})' for pid in new_panels.intersection(match_ids)})
 
         # New results carry the exact current-run set. Derive it for older JSON files that predate the field.
         self.panel_categories: set[int] = set(report_variant.panel_categories) or derived_panel_categories or {0}
@@ -745,13 +891,11 @@ class Variant:
 
         self.var_data.info['alpha_missense_max'] = max(am_scores) if am_scores else 'missing'
 
-        # this is the weird gnomad callset ID
-        if (
-            isinstance(self.var_data, StructuralVariant)
-            and GNOMAD_SV_KEY in self.var_data.info
-            and isinstance(self.var_data.info[GNOMAD_SV_KEY], str)
+        # the gnomAD browser's SV ID, used to build the link
+        if isinstance(self.var_data, StructuralVariant) and isinstance(
+            svid := self.var_data.info.get(GNOMAD_SV_KEY), str
         ):
-            self.var_data.info['gnomad_key'] = self.var_data.info[GNOMAD_SV_KEY].split('v2.1_')[-1]  # type: ignore[union-attr]
+            self.var_data.info['gnomad_key'] = gnomad_sv_browser_id(svid)
 
         # get the variant-level hyperlink
         if html_builder.link_engine:
@@ -822,12 +966,13 @@ class Variant:
         return mane_consequences, mane_hgvsps
 
     @staticmethod
-    def assign_candidate_status(vardata: ReportVariant, run_date: str) -> tuple[str, list[str]]:
+    def assign_candidate_status(vardata: ReportVariant, run_date: str) -> tuple[str, list[tuple[str, str]]]:
         """
-        Classify this candidate relative to the run which produced it, and pick the emojis explaining any update.
+        Classify this candidate relative to the run which produced it, and pick the `(emoji, description)` pairs
+        explaining any update.
 
         Returns:
-            ('new' | 'updated' | 'unchanged', list of emojis)
+            ('new' | 'updated' | 'unchanged', list of (emoji, description) tuples)
             new: every category was first seen in this run (incl. new samples and runs without history)
             updated: seen before, and one or more emoji reasons apply this run
         """
@@ -840,15 +985,15 @@ class Variant:
         if min(category_dates) >= run_date:
             return 'new', []
 
-        display_emojis: list[str] = []
+        display_emojis: list[tuple[str, str]] = []
         if vardata.confidence_increase:
-            display_emojis.append(REASON_EMOJIS['green'])
+            display_emojis.append((REASON_EMOJIS['green'], REASON_EMOJI_DESCRIPTIONS['green']))
         if vardata.date_of_phenotype_match and vardata.date_of_phenotype_match >= run_date:
-            display_emojis.append(REASON_EMOJIS['pheno'])
+            display_emojis.append((REASON_EMOJIS['pheno'], REASON_EMOJI_DESCRIPTIONS['pheno']))
         if max(category_dates) >= run_date:
-            display_emojis.append(REASON_EMOJIS['new'])
+            display_emojis.append((REASON_EMOJIS['new'], REASON_EMOJI_DESCRIPTIONS['new']))
         if vardata.clinvar_increase:
-            display_emojis.append(REASON_EMOJIS['clinvar'])
+            display_emojis.append((REASON_EMOJIS['clinvar'], REASON_EMOJI_DESCRIPTIONS['clinvar']))
 
         return ('updated' if display_emojis else 'unchanged'), display_emojis
 
@@ -862,6 +1007,11 @@ def cli_main():
     parser.add_argument('--ext_ids', help='Optional, Mapping file for external IDs', default=None)
     parser.add_argument('--seqr_ids', help='Optional, Mapping file for Seqr IDs', default=None)
     parser.add_argument('--labels', help='Dict, SampleID: VariantID: [labels], optional', default=None)
+    parser.add_argument(
+        '--cohort_map',
+        help='Optional, Mapping file (TSV/CSV/JSON) of family_id to sub-cohort name for filtering and split reports',
+        default=None,
+    )
     args = parser.parse_args()
     main(
         results=args.input,
@@ -870,6 +1020,7 @@ def cli_main():
         ext_id_file=args.ext_ids,
         seqr_id_file=args.seqr_ids,
         external_labels=args.labels,
+        cohort_map_file=args.cohort_map,
     )
 
 
@@ -880,6 +1031,7 @@ def main(
     ext_id_file: str | None = None,
     seqr_id_file: str | None = None,
     external_labels: str | None = None,
+    cohort_map_file: str | None = None,
 ):
     """
 
@@ -890,6 +1042,7 @@ def main(
         ext_id_file (str | None): optional, path to a file containing external IDs
         seqr_id_file (str | None): optional, path to a file containing Seqr IDs
         external_labels (str | None): optional, path to a file containing external labels
+        cohort_map_file (str | None): optional, path to a family_id -> sub-cohort mapping file
     """
 
     report_output_dir = Path(output).parent
@@ -898,6 +1051,7 @@ def main(
 
     # can be None if absent, or is a lookup of sample ID in VCF ~ an external ID
     external_id_map = parse_ids_from_file(ext_id_file)
+    cohort_map = parse_cohort_map(cohort_map_file)
 
     labels_file: dict[str, dict] = read_json_from_path(external_labels, {})
 
@@ -916,6 +1070,7 @@ def main(
         link_engine=link_builder,
         ext_id_map=external_id_map,
         ext_labels=labels_file,
+        cohort_map=cohort_map,
     )
 
     # if this fails with a NoVariantsFoundException, there were no variants to present in the whole cohort
@@ -925,6 +1080,23 @@ def main(
         html.write_html(output_filepath=output)
     except NoVariantsFoundError:
         logger.warning('No Categorised variants found in this whole cohort')
+
+    # Optionally write one isolated HTML report per sub-cohort when a family -> sub-cohort map is provided
+    if cohort_map is not None:
+        for data, sub_output, subcohort in split_data_by_cohort_map(results_object, cohort_map, output):
+            sub_html = HTMLBuilder(
+                results_dict=data,
+                panelapp_path=panelapp,
+                subset_id=subcohort,
+                link_engine=link_builder,
+                ext_id_map=external_id_map,
+                ext_labels=labels_file,
+            )
+            try:
+                logger.debug(f'Attempting to create sub-cohort report {subcohort!r} at {sub_output}')
+                sub_html.write_html(output_filepath=sub_output)
+            except NoVariantsFoundError:
+                logger.info(f'No variants in sub-cohort {subcohort!r}, skipping')
 
     if external_id_map is None or config_retrieve(['CreateTalosHTML', 'split_reports'], False) is False:
         return

@@ -16,7 +16,6 @@ import networkx as nx
 import pendulum
 from loguru import logger
 from mendelbrot.pedigree_parser import PedigreeParser
-from networkx import dfs_successors
 from networkx.exception import NetworkXError
 from obonet import read_obo
 
@@ -70,6 +69,8 @@ NEW_THRESHOLD = pendulum.now().subtract(months=WITHIN_X_MONTHS)
 EXPIRED_DOWNLOAD = pendulum.now().subtract(months=2)
 MOI_FOR_CUSTOM_GENES = 'Mono_And_Biallelic'
 CUSTOM_PANEL_ID = 0
+# genes on the custom panel are always treated as Green
+CUSTOM_PANEL_CONFIDENCE = 3
 
 
 def cli_main():
@@ -149,11 +150,11 @@ def match_hpos_to_panels(
     # for each term chase it back to the HPO ontology root
     # if there are any hits between the HPO chain and a panel HPO, retain that connection
     for hpo_string in all_hpos:
-        # identify all HPO terms back to the ontology root
+        # the term and every ancestor back to the ontology root. obonet edges run child -> parent, so a node's
+        # graph descendants are its ontology ancestors. Not dfs_successors: its keys are only the nodes which
+        # discovered a new node, so an ancestor reached via a second parent path, or the root, was dropped
         try:
-            successor_hpo_terms = set(dfs_successors(hpo_graph, hpo_string))
-
-            for hpo_term in successor_hpo_terms:
+            for hpo_term in nx.descendants(hpo_graph, hpo_string) | {hpo_string}:
                 if hpo_term in panel_per_hpo:
                     hpo_to_panels[hpo_string].update(panel_per_hpo[hpo_term])
         except (KeyError, NetworkXError):
@@ -278,7 +279,9 @@ def fetch_genes_for_panels(panelapp_data: PanelApp, cached_panelapp: DownloadedP
         ('region', cached_panelapp.regions.values()),
     ]:
         for obj_data in obj_collection:
-            assert isinstance(obj_data, (DownloadedPanelAppStr, DownloadedPanelAppGene, DownloadedPanelAppRegion))
+            assert isinstance(obj_data, (DownloadedPanelAppStr, DownloadedPanelAppGene, DownloadedPanelAppRegion)), (
+                type(obj_data)
+            )
             # check if this entity is in any of the panels we are interested in - retain the overlap
             # also enforce the confidence threshold: skip panel associations below the configured level
             eligible_panels = {
@@ -384,6 +387,7 @@ def update_moi_from_config(
             logger.info(f'From custom data: setting {ensg} MOI to {moi}')
             panelapp_data.genes[ensg].moi = moi
             panelapp_data.genes[ensg].panels.add(CUSTOM_PANEL_ID)
+            panelapp_data.genes[ensg].panel_confidences[CUSTOM_PANEL_ID] = CUSTOM_PANEL_CONFIDENCE
             panelapp_data.genes[ensg].panel_mois[CUSTOM_PANEL_ID] = moi
 
         else:
@@ -393,6 +397,7 @@ def update_moi_from_config(
                 symbol=gene_data.get('symbol', f'Custom: {ensg}'),
                 moi=moi,
                 panels={CUSTOM_PANEL_ID},
+                panel_confidences={CUSTOM_PANEL_ID: CUSTOM_PANEL_CONFIDENCE},
                 panel_mois={CUSTOM_PANEL_ID: moi},
                 chrom=gene_data.get('chrom', 'chrUnknown'),
                 location=gene_data.get('location', 'Unknown'),

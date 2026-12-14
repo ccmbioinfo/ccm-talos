@@ -1,19 +1,23 @@
-# Small-variant, SV and CNV normalisation + cohort merges
+# Small-variant, SV, CNV, PED and HPO normalisation + cohort merges
 
-TALOS, and the tools it runs (GATK SVAnnotate, SVAFotate, Hail), expect the input VCFs in a certain format. These
-scripts help normalize and merge per-family VCFs so they are in that format. See below for how to run each script and
-what it does.
+TALOS, and the tools it runs (GATK SVAnnotate, SVAFotate, `cyvcf2`), expect the input VCFs and PED/HPO file in a
+certain format. These scripts normalize and merge per-family files so they are in that format. See below for how to
+run each script and what it does.
 
 | Script | In | Out |
 |---|---|---|
 | `normalize_small_variants.py` | one small-variant VCF (can be joint-called) | normalised VCF |
-| `merge_small_variant_cohort.py` | normalised small-variant VCFs, one per family | one cohort small-variant VCF |
+| `merge_small_variant_cohort.py` | normalised small-variant VCFs (`--table`, `--list`, or args) | one cohort small-variant VCF |
 | `normalize_sv.py` | one family's SV or CNV VCF(s) from one caller | normalised VCF |
-| `merge_sv_cohort.py` | table of families: sv_vcf, cnv_vcf, ped | one cohort SV/CNV VCF |
+| `merge_sv_cohort.py` | `families.tsv` (`family_id`, `sv_vcf`, `cnv_vcf`, `ped`) | one cohort SV/CNV VCF |
+| `normalize_ped_hpo.py` | one family's optional PED, optional HPO, and sample ID map | normalised 6-col PED + normalised HPO |
+| `merge_ped_cohort.py` | `families.tsv` (`family_id`, `ped`, `hpo`, optional `cohort`, `processed_date`) | Talos cohort PED (+ optional `cohort_map.tsv`) |
 
-To prepare the VCFs for TALOS, each family’s small-variant VCF is normalized and then merged into one cohort
-small-variant VCF. Separately, the SV and CNV VCFs are normalized and merged into one cohort SV/CNV VCF. Long-read and
-short-read samples can be merged together in both.
+To prepare a cohort for TALOS, normalize each family's small-variant VCF, SV/CNV VCF(s), and PED/HPO files, then merge
+them across the cohort. All three cohort merge scripts (`merge_small_variant_cohort.py`, `merge_sv_cohort.py`,
+`merge_ped_cohort.py`) accept the same `families.tsv` table (`family_id`, `snv_vcf`, `sv_vcf`, `cnv_vcf`, `ped`, `hpo`,
+and optional `cohort`, `processed_date`) and each reads only the columns it needs. Long-read and short-read samples can
+be merged together.
 
 ## Requirements
 
@@ -50,7 +54,7 @@ Each VCF is normalized as follows:
   variant: `bcftools annotate -x FILTER/MONOALLELIC`
 - Left-align against the GRCh38 reference used by TALOS and split multi-allelic sites into one record per allele:
   `bcftools norm -f ref.fa --check-ref e -m -any`
-- Set half-missing genotypes (`./1`, written by GLnexus) to `0/1`, and `./0` to `0/0`. Hail cannot store partial calls:
+- Set half-missing genotypes (`./1`, written by GLnexus) to `0/1`, and `./0` to `0/0`. `cyvcf2` treats partial calls as unknown, which would lose those carriers:
   `bcftools +setGT -- -t ./x -n 0`
 - Remove exact duplicate records: `bcftools norm --rm-dup exact`
 
@@ -58,11 +62,14 @@ Each VCF is normalized as follows:
 
 ```bash
 module load bcftools
+python3 merge_small_variant_cohort.py --out OUT.vcf.gz --threads 8 --table families.tsv
+# or via --list / positional args:
 python3 merge_small_variant_cohort.py --out OUT.vcf.gz --threads 8 [--list vcfs.txt] [FAM1.vcf.gz ...]
 ```
 
-- Inputs are `normalize_small_variants.py` outputs, one per family, given on the command line and/or listed one per
-  line in `--list`. No sample may be in two inputs.
+- Inputs are `normalize_small_variants.py` outputs, one per family, given via `--table` (`snv_vcf` column; extra
+  columns ignored, rows with a blank `snv_vcf` skipped and noted in `.qc.txt`), `--list` (one path per line), and/or
+  positional arguments. No sample may be in two inputs.
 - Outputs: `OUT.vcf.gz` (+ `.tbi`), `OUT.qc.txt`.
 
 The normalized family VCFs are then merged:
@@ -120,7 +127,11 @@ Normalization for every caller:
   `N[chr11:30000000[` gives `CHR2=chr11`, `END2=30000000`) and added as `CHR2`/`END2`. This is the GATK-SV
   convention, which SVAnnotate uses to annotate the partner end. Breakends whose partner is on an alternate contig are
   removed.
-- Set half-missing genotypes (`./1`, mainly DRAGEN CNV and Sawfish gains) to `0/1`. Hail cannot store partial calls.
+- Set half-missing genotypes (`./1`, mainly DRAGEN CNV and Sawfish gains) to `0/1`. `cyvcf2` treats partial calls as unknown, which would lose those carriers.
+- Per-sample read support as `FORMAT/AD` (reference, alternate reads) and `FORMAT/DP`, defined the same way for every
+  caller, from the fields crg2-pacbio and CPHI-DRAGEN-anno report for that caller (see the caller-specific steps).
+  The CNV callers (HiFiCNV, DRAGEN CNV) have no read support, so any `AD`/`DP` they write is removed; they keep
+  `FORMAT/CN`. A carrier without `AD` on a read-support call is counted in the QC as `changed_carrier_without_ad_<caller>`.
 - Remove records where none of the family’s samples carries the ALT.
 
 Caller-specific steps:
@@ -138,6 +149,11 @@ Caller-specific steps:
 - DRAGEN CNV, set a no-call (`./.`) with CN 2 to `0/0`.
 - DRAGEN SV, insertions that DRAGEN could not fully assemble have no `SVLEN`, so `SVLEN` = length of
   `INFO/LEFT_SVINSSEQ` + length of `INFO/RIGHT_SVINSSEQ`.
+- DRAGEN SV, `AD` = paired-read support (`PR`) + split-read support (`SR`), per allele, and `DP` = reference +
+  alternate reads of that `AD`. CPHI-DRAGEN-anno reports `PR` and `SR` separately; a fragment can be counted in both,
+  so `AD` can slightly overstate the support. `PR` and `SR` are kept in the family VCF.
+- pbsv, `AD` and `DP` as written by pbsv (crg2-pacbio reports the same). If `DP` is missing, `DP` = reference +
+  alternate reads of `AD`.
 - Sawfish, the SVs and CNVs are in one VCF, and each record's `SVCLAIM` gives its support: `J` breakpoint, `D` depth
   (copy number) only, `DJ` both. Sawfish already merges a junction SV and a CNV of the same event into one `DJ`
   record, so the VCF is not split into SV and CNV parts (as crg2-pacbio does, which puts `DJ` records in both).
@@ -145,6 +161,11 @@ Caller-specific steps:
   a no-call (`./.`) on them is set to `0/0`, as for HiFiCNV.
 - Sawfish, remove `<CNV>` records (`SVTYPE=CNV`), intervals where some samples gain and others lose copies, so they
   have no single type.
+- Sawfish, `AD` as written by Sawfish, and `DP` = reference + alternate reads of `AD`, as crg2-pacbio does (Sawfish
+  writes no `DP`). Depth-only records (`sawfish-cnv`) have no breakpoint reads, so `AD`/`DP` are missing and `CN` is
+  the support.
+- For Sawfish and DRAGEN SV, `DP` is therefore the number of reads informative at the breakpoints, not the local
+  coverage. The alternate fraction `AD[1] / DP` still applies.
 - Sawfish and HiFiCNV, `FORMAT/CN` is changed from Float to Integer so it matches the other callers in the merge.
 
 ### 4. `merge_sv_cohort.py`
@@ -156,17 +177,20 @@ TRUVARI=/hpf/tools/alma8/truvari/5.1.1/bin/truvari
 python merge_sv_cohort.py --table families.tsv --out cohort/sv_cnv
 ```
 
-`families.tsv` - tab-separated, header row, one row per family:
+`families.tsv` - tab-separated, header row, one row per family (extra columns such as `snv_vcf`, `hpo`, `cohort`, and
+`processed_date` are ignored, so the same table can be shared with `merge_small_variant_cohort.py` and
+`merge_ped_cohort.py`):
 
 ```
-family_id   sv_vcf                        cnv_vcf                              ped
-FAM1        /path/FAM1.sv.pbsv.vcf.gz     /path/FAM1.cnv.hificnv.vcf.gz        /path/FAM1.ped
-FAM2        /path/FAM2.sv.dragen-sv.vcf.gz                                     /path/FAM2.ped
-FAM3        /path/FAM3.sv.sawfish.vcf.gz                                       /path/FAM3.ped
+family_id   snv_vcf                  sv_vcf                        cnv_vcf                              ped             hpo                 cohort     processed_date
+FAM1        /path/FAM1.snv.vcf.gz    /path/FAM1.sv.pbsv.vcf.gz     /path/FAM1.cnv.hificnv.vcf.gz        /path/FAM1.ped  /path/FAM1.hpo.txt  cohort_A   2026-01-15
+FAM2        /path/FAM2.snv.vcf.gz    /path/FAM2.sv.dragen-sv.vcf.gz                                     /path/FAM2.ped  /path/FAM2.hpo.txt  cohort_B   2026-02-01
+FAM3        /path/FAM3.snv.vcf.gz    /path/FAM3.sv.sawfish.vcf.gz                                       /path/FAM3.ped  /path/FAM3.hpo.txt  cohort_A   2026-02-10
 ```
 
-- `sv_vcf` / `cnv_vcf`: `normalize_sv.py` outputs; either may be empty, not both. A family's SV and CNV VCFs must
-  hold the same samples.
+- `sv_vcf` / `cnv_vcf`: `normalize_sv.py` outputs; either or both may be empty (if only one is present it is merged on
+  its own; families with neither are skipped and noted in `.qc.txt`, e.g. small-variant-only families in a shared
+  `families.tsv`). When both are given, a family's SV and CNV VCFs must hold the same samples.
 - `ped`: plain PED (tab or space separated; sample in column 2, sex in column 5: 1 male, 2 female, 0 unknown).
   Every VCF sample must be in it; sex is used for `AF_MALE` / `AF_FEMALE`.
 - No sample may appear in two families.
@@ -178,7 +202,8 @@ FAM3        /path/FAM3.sv.sawfish.vcf.gz                                       /
 Cohort merge:
 
 - Keep only the fields shared by every caller and used downstream (INFO `SVTYPE`, `SVLEN`, `END`, `CHR2`, `END2`,
-  `CIPOS`, `CIEND`, `IMPRECISE`, `MATEID`; FORMAT `GT`, `CN`).
+  `CIPOS`, `CIEND`, `IMPRECISE`, `MATEID`; FORMAT `GT`, `CN`, `AD`, `DP`). `AD`/`DP` are only present for the
+  read-support callers, and are missing (`.`) for CNV calls.
 - Rank the callers pbsv and Sawfish > DRAGEN SV > HiFiCNV and Sawfish depth-only calls > DRAGEN CNV, so that when
   truvari collapses overlapping calls of the same event anywhere in the cohort, an SV call is kept over a CNV call
   (e.g. pbsv over HiFiCNV, as its breakpoints should be more precise), and long read over short read within each.
@@ -200,6 +225,56 @@ Cohort merge:
   lists each sample with `MALE` or `FEMALE`.
 - Convert sequence-resolved long-read calls to symbolic `<DEL>`/`<INS>` alleles. SVAnnotate only accepts symbolic or
   breakend alleles.
+
+## Pedigree and HPO
+
+### 5. `normalize_ped_hpo.py`
+
+```bash
+python3 normalize_ped_hpo.py \
+    --map FAM.map.tsv \
+    --family-id FAM1 \
+    --out-ped FAM1.ped \
+    --out-hpo FAM1.hpo.txt \
+    [--ped raw/FAM1.ped] \
+    [--hpo raw/FAM1.hpo.txt] \
+    [--force]
+```
+
+- `--map`: two tab-separated columns (`original_id<TAB>new_id`), one row per sample to keep (blank and `#` lines
+  ignored). Output PED rows follow map order.
+- **With `--ped`**: renames sample, father, and mother through the map (parents not in the map become `0`), sets
+  column 1 to `--family-id`, collapses identical duplicate rows (conflicting duplicates fail), and fails if any mapped
+  sample is missing from the PED.
+- **Without `--ped`**: assumes an affected singleton (`FAM new_id 0 0 0 2`); the map must have exactly one row.
+- **Recoding**: sex (`0/1/2`, `-9/other/unknown/u -> 0`, `male/m -> 1`, `female/f -> 2`) and phenotype (`0/1/2`,
+  `-9/unknown -> 0`, `unaffected -> 1`, `affected -> 2`) are forced to `0/1/2`. Unrecognized values fail, and every
+  recode is reported on stderr. Output PED is 6 tab-separated columns with no header.
+- **With `--hpo`**: extracts all `HP:nnnnnnn` terms regardless of layout and writes one line of unique, sorted,
+  comma-separated terms (fails if none are found). **Without `--hpo`**: writes an empty HPO file.
+- Leaves identical existing outputs unchanged; refuses to overwrite differing outputs unless `--force`.
+
+### 6. `merge_ped_cohort.py`
+
+```bash
+python3 merge_ped_cohort.py --table families.tsv --out cohort/cohort.talos.ped \
+    [--cohort-map-out cohort/cohort.cohort_map.tsv] \
+    [--force]
+```
+
+- Uses `family_id`, `ped`, and `hpo` (plus optional `cohort` and `processed_date`) from `families.tsv`; extra columns
+  such as `snv_vcf`, `sv_vcf`, `cnv_vcf` are ignored.
+- Validates each family's normalized 6-column PED (`family_id` matches, valid `0/1/2` sex/phenotype, non-zero parents
+  exist in the same family, no duplicate sample or family IDs across the cohort).
+- Attaches the family's comma-separated `HP:` terms as column 7 on every affected row (`phenotype == 2`); unaffected
+  and unknown rows remain 6 columns.
+- A blank `hpo` cell or an empty HPO file is allowed (affected rows stay 6 columns, noted in `.qc.txt`). Providing HPO
+  terms for a family with no affected rows fails.
+- When optional `cohort` and/or `processed_date` columns are present and populated, automatically writes
+  `<base>.cohort_map.tsv` (`family_id<TAB>cohort`, or `family_id<TAB>cohort<TAB>processed_date` when `processed_date`
+  is present), ready for Talos's `cohort_map` input TSV column / `--cohort_map`. Non-blank `processed_date` values are
+  validated as `YYYY-MM-DD`, and families with a blank `cohort` fall under `Other` in Talos.
+- Outputs: `OUT` (Talos cohort PED, no header), `<OUT>.qc.txt`, and optional `<base>.cohort_map.tsv`.
 
 ## Environment setup
 
