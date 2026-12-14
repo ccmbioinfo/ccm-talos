@@ -156,8 +156,9 @@ the raw files into `$TALOS_BASE/resources/reference/` before running `preparatio
 
 - **AlphaGenome AVI**: download `avi_scores_snvs_tabix.zip` from the
   [AlphaGenome Downloads page](https://deepmind.google.com/science/alphagenome/downloads) (or pack a
-  bgzipped + tabix-indexed table uncompressed with `zip -0`). Talos expects
-  `$TALOS_BASE/resources/reference/avi_snv.zip` and encodes it into
+  bgzipped + tabix-indexed table uncompressed with `zip -0`) and **rename it to**
+  `$TALOS_BASE/resources/reference/avi_snv.zip` (`preparation.nf` checks for `avi_snv.zip` specifically
+  and skips AVI if that exact filename is missing). `preparation.nf` encodes it into
   `$TALOS_BASE/resources/prepared/avi_snv_echtvar.zip`.
 - **SpliceAI2**: download the precomputed GRCh38 scores from
   [illumina-ai/SpliceAI2-data](https://huggingface.co/datasets/illumina-ai/SpliceAI2-data) (per-contig
@@ -190,7 +191,7 @@ export TALOS_BASE=/path/to/talos
 Submit the preparation workflow through Slurm. With no date argument, it uses current evidence:
 
 ```bash
-export TALOS_BASE=/path/to/talos
+export TALOS_BASE=/hpf/largeprojects/tgnode/sandbox/rkhan/talos_v2
 cd "$TALOS_BASE/repo/ccm-talos"
 mkdir -p "$TALOS_BASE/logs/preparation"
 
@@ -204,7 +205,7 @@ prepare retrospective ClinVar, PanelApp, and OMIM/HPO resources, pass an evidenc
 
 ```bash
 sbatch --export=ALL,TALOS_BASE="$TALOS_BASE" \
-  scripts/prepare_hpf.slurm 2023-10-01
+  scripts/prepare_hpf.slurm 2026-11-30
 ```
 
 ### Run Talos analysis
