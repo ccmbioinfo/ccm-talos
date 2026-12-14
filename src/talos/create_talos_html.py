@@ -173,7 +173,7 @@ def parse_cohort_map(cohort_map_file: str | None) -> dict[str, str] | None:
                 stripped = line.strip()
                 if not stripped or stripped.startswith('#'):
                     continue
-                parts = [part.strip() for part in stripped.split(delimiter)]
+                parts = [part.strip() for part in line.rstrip('\r\n').split(delimiter)]
                 if len(parts) < 2:
                     raise ValueError(f'Expected at least two columns in {cohort_map_file}, got {len(parts)}')
                 family_id, subcohort = parts[0], parts[1]
