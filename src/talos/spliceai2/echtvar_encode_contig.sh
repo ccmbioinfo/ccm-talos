@@ -45,10 +45,12 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SELECT="${HERE}/select.awk"
 COLLAPSE="${HERE}/collapse.awk"
 
-# the table columns kept: the key, then the scores, which collapse.awk writes as the INFO fields of NAMES, in order
+# the table columns kept: the key, the scores, and the 4 component distances (paired with score columns 2..5)
 KEYS='chrom,pos,ref,alt,strand'
 SCORES='spliceai2_summary_score,donor_gain_delta_score_0,donor_loss_delta_score_0,acceptor_gain_delta_score_0,acceptor_loss_delta_score_0'
+DISTS='donor_gain_dist_0,donor_loss_dist_0,acceptor_gain_dist_0,acceptor_loss_dist_0'
 NAMES='spliceai2_summary_score,donor_gain,donor_loss,acceptor_gain,acceptor_loss'
+DIST_NAMES='donor_gain_distance,donor_loss_distance,acceptor_gain_distance,acceptor_loss_distance'
 
 for file in "${HEADER}" "${CONFIG}" "${SELECT}" "${COLLAPSE}" "$@"; do
     if [[ ! -r ${file} ]]; then
@@ -75,6 +77,17 @@ for name in "${names[@]}"; do
         exit 1
     fi
 done
+IFS=, read -r -a dist_names <<< "${DIST_NAMES}"
+for name in "${dist_names[@]}"; do
+    if ! grep -q -F "##INFO=<ID=${name},Number=1,Type=Integer," "${HEADER}"; then
+        echo "echtvar_encode_contig.sh: ${HEADER} declares no Integer INFO field ${name}" >&2
+        exit 1
+    fi
+    if ! grep -q -E "\"alias\": *\"${name}\"" "${CONFIG}"; then
+        echo "echtvar_encode_contig.sh: ${CONFIG} does not encode ${name}" >&2
+        exit 1
+    fi
+done
 
 # each table is read by a background pipeline into its own FIFO, and waited for by pid below
 pids=''
@@ -93,7 +106,7 @@ for table in "$@"; do
     mkfifo "${fifo}"
     fifos+=("${fifo}")
     gzip -dc "${table}" \
-        | awk -v chrom="${CHROM}" -v label="${label}" -v cols="${KEYS},${SCORES}" -f "${SELECT}" > "${fifo}" &
+        | awk -v chrom="${CHROM}" -v label="${label}" -v cols="${KEYS},${SCORES},${DISTS}" -f "${SELECT}" > "${fifo}" &
     pids="${pids} $!"
 done
 
@@ -102,7 +115,7 @@ done
 if ! {
     cat "${HEADER}"
     sort -m -s -t "$(printf '\t')" -k2,2n "${fifos[@]}" \
-        | awk -v chrom="${CHROM}" -v names="${NAMES}" -v count_file=records.count -f "${COLLAPSE}"
+        | awk -v chrom="${CHROM}" -v names="${NAMES}" -v dist_names="${DIST_NAMES}" -v count_file=records.count -f "${COLLAPSE}"
 } | echtvar encode "${OUT}" "${CONFIG}" /dev/stdin 2> encode.log; then
     cat encode.log >&2
     # shellcheck disable=SC2086

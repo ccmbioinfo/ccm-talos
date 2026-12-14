@@ -29,4 +29,8 @@
 ##INFO=<ID=donor_loss,Number=1,Type=Float,Description="SpliceAI2 donor_loss_delta_score_0, the value furthest from zero where the variant was scored on both strands">
 ##INFO=<ID=acceptor_gain,Number=1,Type=Float,Description="SpliceAI2 acceptor_gain_delta_score_0, the value furthest from zero where the variant was scored on both strands">
 ##INFO=<ID=acceptor_loss,Number=1,Type=Float,Description="SpliceAI2 acceptor_loss_delta_score_0, the value furthest from zero where the variant was scored on both strands">
+##INFO=<ID=donor_gain_distance,Number=1,Type=Integer,Description="SpliceAI2 donor_gain_dist_0 (bp) paired with the selected donor_gain score">
+##INFO=<ID=donor_loss_distance,Number=1,Type=Integer,Description="SpliceAI2 donor_loss_dist_0 (bp) paired with the selected donor_loss score">
+##INFO=<ID=acceptor_gain_distance,Number=1,Type=Integer,Description="SpliceAI2 acceptor_gain_dist_0 (bp) paired with the selected acceptor_gain score">
+##INFO=<ID=acceptor_loss_distance,Number=1,Type=Integer,Description="SpliceAI2 acceptor_loss_dist_0 (bp) paired with the selected acceptor_loss score">
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO

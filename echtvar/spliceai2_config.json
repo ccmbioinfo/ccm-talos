@@ -33,5 +33,29 @@
     "multiplier": 100,
     "zigzag": true,
     "missing_value": 2139095041
+  },
+  {
+    "field": "donor_gain_distance",
+    "alias": "donor_gain_distance",
+    "zigzag": true,
+    "missing_value": -2147483648
+  },
+  {
+    "field": "donor_loss_distance",
+    "alias": "donor_loss_distance",
+    "zigzag": true,
+    "missing_value": -2147483648
+  },
+  {
+    "field": "acceptor_gain_distance",
+    "alias": "acceptor_gain_distance",
+    "zigzag": true,
+    "missing_value": -2147483648
+  },
+  {
+    "field": "acceptor_loss_distance",
+    "alias": "acceptor_loss_distance",
+    "zigzag": true,
+    "missing_value": -2147483648
   }
 ]

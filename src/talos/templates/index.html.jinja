@@ -390,17 +390,17 @@
                 return '';
             }
             var components = [
-                ['donor gain', 'donor_gain', 'spliceai2_donor_gain_score', 'spliceai2_donor_gain_distance'],
-                ['donor loss', 'donor_loss', 'spliceai2_donor_loss_score', 'spliceai2_donor_loss_distance'],
-                ['acceptor gain', 'acceptor_gain', 'spliceai2_acceptor_gain_score', 'spliceai2_acceptor_gain_distance'],
-                ['acceptor loss', 'acceptor_loss', 'spliceai2_acceptor_loss_score', 'spliceai2_acceptor_loss_distance']
+                ['donor gain', 'donor_gain', 'spliceai2_donor_gain_score', 'donor_gain_distance', 'spliceai2_donor_gain_distance'],
+                ['donor loss', 'donor_loss', 'spliceai2_donor_loss_score', 'donor_loss_distance', 'spliceai2_donor_loss_distance'],
+                ['acceptor gain', 'acceptor_gain', 'spliceai2_acceptor_gain_score', 'acceptor_gain_distance', 'spliceai2_acceptor_gain_distance'],
+                ['acceptor loss', 'acceptor_loss', 'spliceai2_acceptor_loss_score', 'acceptor_loss_distance', 'spliceai2_acceptor_loss_distance']
             ];
             return components.filter(function(component) {
                 var componentScore = scoreOrNull(info[component[1]] !== undefined ? info[component[1]] : info[component[2]]);
                 return componentScore !== null && Math.abs(Math.abs(componentScore) - Math.abs(summaryScore)) <= 0.005;
             }).map(function(component) {
-                var distance = scoreOrNull(info[component[3]]);
-                if (distance === null) {
+                var distance = scoreOrNull(info[component[3]] !== undefined ? info[component[3]] : info[component[4]]);
+                if (distance === null || Math.abs(distance) >= 32760) {
                     return component[0];
                 }
                 distance = Math.round(distance);

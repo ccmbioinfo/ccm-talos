@@ -10,8 +10,8 @@ The specific annotations are:
 
 - gnomAD v4.1 frequencies and alphamissense annotations, applied using echtvar
 - optionally, AlphaGenome AVI SNV scores (avi_raw, avi_phred), also echtvar, if params.avi_snv_echtvar exists
-- optionally, SpliceAI2 scores (spliceai2_summary_score, donor_gain, donor_loss, acceptor_gain, acceptor_loss), also
-  echtvar, if params.spliceai2_echtvar is set - it must then exist
+- optionally, SpliceAI2 scores (spliceai2_summary_score, donor_gain, donor_loss, acceptor_gain, acceptor_loss, plus
+  their *_distance fields in bp), also echtvar, if params.spliceai2_echtvar is set - it must then exist
 - Transcript consequences, using bcftools csq
 
 Both run on a sites-only copy of each normalised shard (all samples dropped), and the resulting INFO
