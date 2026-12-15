@@ -1,273 +1,397 @@
-# **Talos**
+# CCM Talos
 
-[![Docs](https://img.shields.io/badge/docs-populationgenomics.github.io%2Ftalos-blue)](https://populationgenomics.github.io/talos/)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
-![Test](https://github.com/populationgenomics/automated-interpretation-pipeline/actions/workflows/test.yaml/badge.svg)
+This is the SickKids Centre for Computational Medicine (CCM) instance of **Talos** — a fork of
+[populationgenomics/talos](https://github.com/populationgenomics/talos) (based on Talos 13.0.0) configured for
+deployment and validation on the SickKids HPF.
 
-> 📖 **Full documentation:** <https://populationgenomics.github.io/talos/>
+Most of the core Talos functionality, workflows, and variant prioritisation logic remain the same as upstream
+(see the [upstream documentation](https://populationgenomics.github.io/talos/) and
+[Original_README.md](Original_README.md) for the full upstream guide). This fork adds CCM- and HPF-specific features
+(detailed in [CCM-specific changes](#ccm-specific-changes) below), including:
 
-## News
-
-Talos was selected as one of the top 10 most significant accomplishments of 2026 in the AJHG annual roundup!
-
-https://www.cell.com/ajhg/abstract/S0002-9297(26)00412-X
-
-## **Overview**
-
-As of version 13.0.0, **Talos** has been rebuilt, removing Spark/Hail in favour of running directly on sharded VCFs. If you have previously deployed Talos, see the [Migrating to Talos 13](docs/Migration-13.md) section below to understand the differences in inputs and outputs for the two versions. Although this repository is the same, `Talos 1` is used here to indicate changes prior to 13.0.0.
-
----
-
-**Talos** is a scalable, open-source variant prioritisation tool designed to support automated reanalysis of genomic data in rare disease. It identifies **candidate causative variants in known disease genes** by integrating static annotations (e.g. population frequency, predicted consequence) with dynamic knowledge sources such as ClinVar and PanelApp Australia. Talos applies a set of configurable, rule-based logic modules aligned with ACMG/AMP criteria and prioritises variants consistent with expected mode of inheritance and, optionally, patient phenotype.
-
-While Talos can be used for one-off reanalysis of individual families or cohorts, its core design is optimised for **routine, cohort-scale reanalysis**. By comparing current annotations with prior results, Talos highlights **variants that have become reportable due to newly available evidence**—such as new gene–disease or variant–disease relationships—since the last analysis cycle. This enables timely identification of new diagnoses driven by emerging knowledge, while maintaining a low manual review burden.
-
-Talos is specifically intended to identify **variants in established disease genes that are likely to explain the participant’s condition**. It is not designed to detect novel candidate genes or to interpret variants of uncertain significance outside the context of existing clinical knowledge. This focus improves specificity and supports use in diagnostic and research reanalysis workflows.
-
-A full description of the method and its validation in large clinical and research cohorts is available in our publication in Nature Medicine:
-
-[**https://www.nature.com/articles/s41591-026-04477-5**](https://www.nature.com/articles/s41591-026-04477-5)
+- **OMIM disease panels & retrospective evidence (`--evidence_date`)** for point-in-time validation against historical
+  ClinVar, PanelApp, and HPO/OMIM snapshots.
+- **Participant-specific MOI** and using the default panel only as a fallback when a participant has no HPO-matched
+  panels (`default_panel_only_without_matches`).
+- **Structural variant enhancements**: intragenic exon duplications evaluated as LoF, per-gene SV history tracking, and
+  SV caller + per-sample AD/DP/CN metrics.
+- **HTML report enhancements**: per-sample call metrics (`AD`/`DP`/`GQ`), candidate status filter with emoji tooltips,
+  SpliceAI2 component breakdown with distances, and optional `cohort_map` support (Cohort filter and per-cohort split
+  HTML reports).
+- **Normalization and cohort merging scripts** ([`scripts/normalization_merging`](scripts/normalization_merging)) for
+  preparing per-family small-variant VCFs, SV/CNV VCFs (DRAGEN, pbsv, HiFiCNV, Sawfish), and PED/HPO files into
+  Talos-ready cohort inputs.
+- **HPF deployment configs and Slurm launchers** (`configs/hpf.config`, `configs/ccm_talos.toml`,
+  `scripts/prepare_hpf.slurm`, `scripts/run_hpf.slurm`, and container build scripts).
 
 ---
 
-## **When to Use Talos**
+## Overview
 
-Talos is designed to support **automated reanalysis of rare disease cohorts**, enabling identification of **candidate causative variants in known disease genes** based on the latest available evidence. It is best suited for scenarios where:
+**Talos** is a scalable, open-source variant prioritisation tool designed to support automated reanalysis of genomic
+data in rare disease. It identifies **candidate causative variants in known disease genes** by integrating static
+annotations (e.g. population frequency, predicted consequence) with dynamic knowledge sources such as ClinVar and
+PanelApp Australia. Talos applies a set of configurable, rule-based logic modules aligned with ACMG/AMP criteria and
+prioritises variants consistent with expected mode of inheritance and, optionally, patient phenotype.
+
+While Talos can be used for one-off reanalysis of individual families or cohorts, its core design is optimised for
+**routine, cohort-scale reanalysis**. By comparing current annotations with prior results, Talos highlights **variants
+that have become reportable due to newly available evidence**—such as new gene–disease or variant–disease
+relationships—since the last analysis cycle. This enables timely identification of new diagnoses driven by emerging
+knowledge, while maintaining a low manual review burden.
+
+Talos is specifically intended to identify **variants in established disease genes that are likely to explain the
+participant's condition**. It is not designed to detect novel candidate genes or to interpret variants of uncertain
+significance outside the context of existing clinical knowledge. This focus improves specificity and supports use in
+diagnostic and research reanalysis workflows.
+
+A full description of the method and its validation in large clinical and research cohorts is available in the
+publication in _Nature Medicine_: <https://www.nature.com/articles/s41591-026-04477-5>.
+
+### When to Use Talos
+
+Talos is best suited for scenarios where:
 
 - You are performing **routine reanalysis** of undiagnosed individuals (e.g. monthly or quarterly)
-
 - You want to detect **variants that have become reportable** due to updates in gene–disease or variant–disease knowledge
-
-- You aim to **minimise the number of variants requiring manual review** optimising for specificity over-sensitivity
-
+- You aim to **minimise the number of variants requiring manual review**, optimising for specificity over sensitivity
 - You are working with **exome or genome sequencing data** from previously analysed research or clinical cohorts
-
 - You need a scalable, reproducible pipeline for **family-based or cohort-scale analysis**
 
-> NB. Talos has been explicitly designed for an iterative re-analysis loop, but is effective as a first-pass analysis tool.
+> NB. Talos has been explicitly designed for an iterative reanalysis loop, but is effective as a first-pass analysis tool.
 
 Talos is **not currently designed** for:
 
 - Identifying **novel candidate disease genes** or gene discovery
-
 - Analysing **mosaic variants**, or variants outside standard clinical reporting regions
-
-    - Mitochondrial analysis has now been added to Talos, but is limited to ClinVar pathogenic variants only.
-    - STR analysis has been added, but currently this is limited to a 'joint-callset' made by combining one or more STRipy JSON results into a VCF format. See [this script](src/talos/scripts/stripy_json_to_vcf.py).
-
-Talos complements existing variant curation workflows by focusing on high-specificity identification of variants that are likely to explain a participant’s condition, based on established gene–disease associations and up-to-date variant-level evidence.
+  - Mitochondrial analysis is limited to ClinVar pathogenic variants only.
+  - STR analysis is limited to a joint callset made from STRipy JSON results (`src/talos/scripts/stripy_json_to_vcf.py`).
 
 ---
 
-## **🚀 Quick Start**
+## Setup
 
-Talos is implemented using **Nextflow**, with all dependencies containerised via Docker. The example workflows can be run locally or on a cluster.
-
-There are two primary workflows:
-
-* `preparation.nf`: downloads and formats data in preparation for Talos runs.
-* `main.nf`: imports and executes the two sub-workflows which comprise the Talos runs - Annotation, and Analysis. Annotated outputs are idempotent, and can be re-used in future runs.
-
-There are 3 main file paths you need to provide. The default locations for these are in the project root, but for real analyses you will want them to live outside the project folder:
-
-* `params.large_files` or `--large_files`: the directory containing large raw annotation sources. This defaults to `large_files` in the project root for the test workflow to run, but for regular use this should be in a storage drive accessible to your HPC/Cloud/local compute environment. All workflows need to reference these files.
-* `params.processed_annotations` or `--processed_annotations`: the outputs of the preparation sub-workflow, which processes raw 'large files' into annotation-ready resources
-* `params.outdir` or `--outdir`: the root folder/bucket for the main workflow's per-cohort outputs. Required by `main.nf`, unused by `preparation.nf`, which always writes to `params.processed_annotations`.
-
-### **1. Install Requirements**
-
-- [Nextflow](https://www.nextflow.io/docs/latest/install.html)
-
-- Docker
-
-To build the Docker image:
-
-```
-docker build -t talos:13.0.0 .
-```
-
-### **2. Download Annotation Resources**
-
-Talos requires several large external resources (e.g. reference genome, gnomAD, AlphaMissense, Phenotype data). These are expected in a `large_files` directory. The script [large_files/gather_files.sh](large_files/gather_files.sh) will handle the download of all required resources.
-
-### **3. Run Preparation Workflow**
-
-The preparations workflow transforms raw data into usable annotation sources. Most of these only need to be prepared once (MANE, GFF3, AlphaMissense), but the ClinVar and PanelApp data need to be downloaded once per month to keep the workflow up to date.
+Create the initial HPF directories and clone the CCM Talos repository beneath `repo`:
 
 ```bash
-nextflow \
-    -c nextflow.config \
-    run preparation.nf \
-    [--processed_annotations <processed_annotations_path>] \
-    [--large_files <large_files_path>]
+export TALOS_BASE=/path/to/talos
+
+mkdir -p \
+  "$TALOS_BASE/repo" \
+  "$TALOS_BASE/resources/container" \
+  "$TALOS_BASE/resources/reference" \
+  "$TALOS_BASE/resources/prepared" \
+  "$TALOS_BASE/config" \
+  "$TALOS_BASE/scripts" \
+  "$TALOS_BASE/tmp"
+
+git clone https://github.com/rohan-ah-khan/ccm-talos \
+  "$TALOS_BASE/repo/ccm-talos"
+cd "$TALOS_BASE/repo/ccm-talos"
 ```
 
-### **4. Run Annotation & Talos Combined Workflow**
+Talos requires a Singularity image (`.sif`) on HPF. **If an existing `talos_13.0.0.sif` is available**,
+skip the container build steps below. Otherwise, build the Docker image on a machine with Docker,
+transfer the archive, and convert it on HPF.
 
-> Cohort-specific inputs for the Talos workflow are now provided in a single file, `--input_tsv`, instead of using several separate parameters.
+### Optional: Build a new container
 
-The inputs for the Talos workflow are:
-- **cohort**: a collective name to identify the input/results, used in output directory and file naming
-- **path**: path to the Cohort's input data (VCF)
-- **type**: type of the input data, see below
-- **pedigree**: path to a Pedigree for the cohort, See details [here](docs/Pedigree.md)
-- **config**: default available, path to the Talos config - see [example_config.toml](src/talos/example_config.toml) for an example, and the [Configuration README](docs/Configuration.md) for a full breakdown of all config parameters
-- **history**: optional, path to previous results
-- **ext_ids**: optional, path to ID mapping to present alternate IDs in the HTML report
-- **seqr_map**: optional, path to ID mapping to generate hyperlinks to Seqr in the HTML report
-- **mito**: optional, path to mitochondrial variants joint-called VCF
-- **sv**: optional, path to joint-called SV VCF
-- **sv_annotated**: optional, path to an already annotated SV VCF, which skips SV annotation. Mutually exclusive with `sv`, see [SV Annotation](docs/SvAnnotation.md#pre-annotated-sv-vcfs)
+#### 1. Build and check Docker locally
 
-The TSV file can contain any number of rows, each representing a distinct Cohort. A parallel Annotation & Talos run will be triggered for each input row, writing to a distinct output folder. An example TSV file has been provided to demonstrate.
-
-#### Input Types 📂
-
-The input TSV uses two columns to locate variant input; `path` and `type`. `path` is the location of the input file or directory. `type` is one of 3 values, **vcf, shards, ss_vcf_dir**
-
-1. **vcf** a single multisample VCF. This will be split into shards and processed in parallel.
-2. **shards** a directory of pre-sharded multisample VCF fragments, each shard containing all samples. The annotation and analysis workflows will be parallelised across these shards.
-3. **ss_vcf_dir** single-sample VCFs, to be merged in the workflow, then sharded. These are detected using a glob, with the file extension controlled by `params.input_vcf_extension` (defaults to "vcf.bgz")
-
-Outputs are written per cohort: annotation products (annotated VCF shards, a shard manifest, and the annotated SV VCF where relevant) to `{outdir}/{cohort}_annotated`, and analysis results to a dated `{outdir}/{cohort}_analysis_YYYYMMDD`. A proposed input TSV for the next reanalysis cycle, `talos_input_YYYYMMDD.tsv`, is written to the root of `{outdir}`. The output directory should be outside this repository.
-
-The [main.nf](main.nf) workflow runs annotation and analysis together. Annotation is skipped for any cohort whose shard manifest already exists in `{cohort}_annotated`, so the same command is used for the first run and for every reanalysis cycle:
+On a machine with Docker (from the repository root, using the root `Dockerfile`):
 
 ```bash
-nextflow \
-  -c nextflow.config \
-  run main.nf \
-  --input_tsv nextflow/inputs/test.tsv \
-  --processed_annotations <processed_annotations_path> \
-  --large_files <large_files_path> \
-  --outdir <path_to_output_dir>
+bash docker/scripts/build_docker.sh /path/to/output
 ```
 
->**For best results we advise repeating the Talos workflow on a regular cadence** — just re-run the command above; delete a cohort's `{cohort}_annotated` directory to force re-annotation (e.g. when MANE data is updated).
+#### 2. Transfer the Docker archive to HPF
+
+```bash
+scp /path/to/output/talos_13.0.0_amd64.tar \
+    YOUR_HPF_LOGIN:/path/to/talos/resources/container/
+```
+
+#### 3. Build and validate Singularity on HPF
+
+From the cloned repository on HPF, submit the Slurm job (or run with `bash` in an interactive compute session):
+
+```bash
+sbatch docker/scripts/build_singularity.sh \
+    "$TALOS_BASE/resources/container"
+```
+
+A successful build ends with:
+
+```text
+[SUCCESS] TALOS Singularity image passed validation.
+```
+
+After validation succeeds, remove the temporary Docker archive and Singularity build cache:
+
+```bash
+rm "$TALOS_BASE/resources/container/talos_13.0.0_amd64.tar"
+rm -r "$TALOS_BASE/resources/container/singularity/cache"
+rm -r "$TALOS_BASE/resources/container/singularity/tmp"
+rmdir "$TALOS_BASE/resources/container/singularity"
+```
 
 ---
 
-## **🔬 Input Validation**
-The first step of the Talos Analysis workflow is a module called *StartupChecks*, which runs a number of input validations:
+## Reference resource preparation
 
-1. Checks a config file is present, and checks all required entries are present and have the correct type
-2. Opens an Annotated VCF shard, checking the schema and data types by row sampling and header parsing
-3. Parses the Pedigree file and checks that it's well formatted and affected participants are present
+### 1. Standard Talos references
 
-This module will either run and complete, or run and fail, printing a collection of all encountered errors. If it fails, you will need to fix the errors before restarting the workflow.
+Run the upstream download script from `resources/reference`. It writes into the current directory
+and resumes partial downloads if re-run:
 
----
+```bash
+export TALOS_BASE=/path/to/talos
+cd "$TALOS_BASE/resources/reference"
+bash "$TALOS_BASE/repo/ccm-talos/large_files/gather_files.sh"
+```
 
-## **⚙️ Configuration**
+(`preparation.nf` creates `ref.fa.fai` automatically if it is missing.)
 
-Talos as a Python application is configured through a `TOML` file. This contains all thresholds and parameters for the steps of the Talos workflow. See [`example_config.toml`](src/talos/example_config.toml) as a baseline example, and [Configuration.md](docs/Configuration.md) for extended details on the role of each parameter, and its default value.
+### 2. Optional: AlphaGenome AVI and SpliceAI2 scores
 
-Talos as a Nextflow workflow is configured through [`nextflow.config`](nextflow.config) at the repository root, shared by both entrypoints (`preparation.nf`, `main.nf`). It defines paths to annotation resources, container images, and per-process runtime resources; cohort names and per-cohort inputs are supplied through the input TSV instead. [NextflowConfiguration.md](docs/NextflowConfiguration.md) contains a full description of the default values and role in the analysis.
+Neither dataset is downloaded by `gather_files.sh` due to licence terms. To enable them, download
+the raw files into `$TALOS_BASE/resources/reference/` before running `preparation.nf`:
 
-## **📄 Outputs**
+- **AlphaGenome AVI**: download `avi_scores_snvs_tabix.zip` from the
+  [AlphaGenome Downloads page](https://deepmind.google.com/science/alphagenome/downloads) (or pack a
+  bgzipped + tabix-indexed table uncompressed with `zip -0`) and **rename it to**
+  `$TALOS_BASE/resources/reference/avi_snv.zip` (`preparation.nf` checks for `avi_snv.zip` specifically
+  and skips AVI if that exact filename is missing). `preparation.nf` encodes it into
+  `$TALOS_BASE/resources/prepared/avi_snv_echtvar.zip`.
+- **SpliceAI2**: download the precomputed GRCh38 scores from
+  [illumina-ai/SpliceAI2-data](https://huggingface.co/datasets/illumina-ai/SpliceAI2-data) (per-contig
+  `chrN.tsv.gz` tables for SNVs and indels). Talos expects
+  `$TALOS_BASE/resources/reference/spliceai2/snv/` and
+  `$TALOS_BASE/resources/reference/spliceai2/indel/`, and encodes them into
+  `$TALOS_BASE/resources/prepared/spliceai2.zip`.
 
-Talos produces structured outputs to support both manual review and downstream integration.
-
-- *.json file listing all candidate variants for each proband
-
-  - Includes variant-level and gene-level evidence, inheritance checks, and phenotype match tags
-
-- **HTML reports** summarising results for analysts or clinicians
-
-### **Reanalysis Metadata:**
-
-- first_seen: when the variant was first returned
-
-- evidence_last_updated: when its evidence last changed
-
-Only variants passing configured thresholds and logic modules are returned.
-
----
-
-## **🔁 Reanalysis Mode**
-
-Talos is designed to support **automated, iterative reanalysis** of undiagnosed cohorts. To do this it reads the results of previous analyses, and integrates them into the latest report. This is currently done by reading in prior analysis results, and incorporating the previous observations with each run. To use this behaviour, use the `history` column in the input TSV - see [History](docs/Reanalysis.md) for more information.
-
-### **How it works:**
-
-1. Run full annotation + prioritisation once
-
-2. In future cycles, keep ClinVar / PanelApp up to date **using the prep workflow**
-
-3. Rerun prioritisation, with the `history` column of the input TSV pointing to a previous run's results, to return all passing variants, with an accurate first-discovered date to enable quick variant triage.
-
-By referencing previous analysis results in each new run, each variant in the output includes:
-
-- first_seen: original detection date
-
-- evidence_last_updated: last evidence update (ClinVar, PanelApp)
-
-> Talos maintains low review burden by allowing users to filter to only variants with newly actionable evidence in each analysis.
+Once `preparation.nf` builds the two `.zip` archives in `resources/prepared/`, the raw files in
+`resources/reference/` are no longer read and can be deleted. To disable either predictor, set
+`avi_snv_echtvar = null` or `spliceai2_echtvar = null` in `configs/hpf.config`.
 
 ---
 
-## **🧬 Phenotype Matching**
+## Running Talos on HPF
 
-Talos supports phenotype-driven filtering using **HPO terms**. See [Pedigree.md](docs/Pedigree.md) for details on how to provide phenotype data in the pedigree file.
+### Nextflow configuration
 
-### **Matching Strategies:**
+`configs/hpf.config` is layered on top of the repository's `nextflow.config`. It selects SLURM and
+Singularity, points processes to `$TALOS_BASE/resources/container/talos_13.0.0.sif` and
+`gatk_4.6.2.0.sif`, and routes temporary files below `$TALOS_BASE/tmp`. Always export `TALOS_BASE`
+before submitting jobs:
 
-- **Patient-to-Gene**: semantic similarity between HPO terms and gene annotations
+```bash
+export TALOS_BASE=/path/to/talos
+```
 
-- **Patient-to-Panel**: PanelApp panels assigned if patient terms match panel HPO tags
+### Run annotation preparation
 
-- **Cohort-to-Panel**: manually assign panels to all individuals in config
+Submit the preparation workflow through Slurm. With no date argument, it uses current evidence:
 
-When provided, phenotype terms are used to:
+```bash
+export TALOS_BASE=/path/to/talos
+cd "$TALOS_BASE/repo/ccm-talos"
+mkdir -p "$TALOS_BASE/logs/preparation"
 
-* Build a more accurate gene panel for each analysis, working with PanelApp to match disease-focused panels to HPO terms
-* Prioritise variants in the HTML by highlighting variants in genes which are on disease-specific panels, or where the participant and Gene HPO termsets share phenotypic similarities
+sbatch --export=ALL,TALOS_BASE="$TALOS_BASE" scripts/prepare_hpf.slurm
+```
+
+`preparation.nf` writes prepared resources to `resources/prepared/`, creates `ref.fa.fai` beside `ref.fa` if missing,
+and pulls `resources/container/gatk_4.6.2.0.sif` via `PullGatkImage` when absent. To prepare retrospective ClinVar,
+PanelApp, and OMIM/HPO resources, pass an evidence date in `YYYY-MM-DD` format:
+
+```bash
+sbatch --export=ALL,TALOS_BASE="$TALOS_BASE" \
+  scripts/prepare_hpf.slurm 2026-11-30
+```
+
+### Run Talos analysis
+
+Ensure your cohort TOML uses Talos 13 section names (`[RunSmallFiltering]`,
+`[RunSmallFiltering.de_novo]`, `[RunSvFiltering]`, `mane_status` in `csq_string`, and
+`HPOFlagging.max_ancestor_descendants`; see `configs/ccm_talos.toml`, `docs/Migration-13.md`, and
+`src/talos/example_config.toml`).
+
+Talos takes a tab-separated input TSV with required columns `cohort`, `path`, `type`, `pedigree`, and `config`
+(plus optional `history`, `sv`, `sv_annotated`, `mito`, `str`, `ext_ids`, `seqr_map`, and `cohort_map`; see
+[HTML report enhancements](#html-report-enhancements) for `cohort_map` format):
+
+```text
+cohort	path	type	pedigree	config	history
+short_read_2026_12	/path/to/talos/cohorts/short_read/2026-12/joint.vcf.bgz	vcf	/path/to/talos/cohorts/short_read/2026-12/cohort.ped	/path/to/talos/config/talos.toml	/path/to/talos/results/short_read/previous/full_results.json
+```
+
+Submit the analysis via Slurm (`run_hpf.slurm` passes `--outdir` and validates outputs in
+`<outdir>/<cohort>_analysis_YYYYMMDD/` plus `<outdir>/talos_input_YYYYMMDD.tsv`):
+
+```bash
+export TALOS_BASE=/path/to/talos
+mkdir -p "$TALOS_BASE/logs/talos"
+cd "$TALOS_BASE/repo/ccm-talos"
+
+sbatch --export=ALL,TALOS_BASE="$TALOS_BASE" scripts/run_hpf.slurm \
+  /path/to/talos/cohorts/short_read/2026-12/talos_input.tsv \
+  /path/to/talos/results/short_read/2026-12 \
+  short_read_2026_12
+```
+
+Annotated shards are cached under `<outdir>/<cohort>_annotated/` and reused automatically on
+subsequent runs. Pass a fourth `YYYY-MM-DD` argument to run with retrospective evidence.
 
 ---
 
-## **🧠 Variant Logic Modules**
+## CCM-specific changes
 
+### PanelApp, OMIM integration, and retrospective evidence
 
-Talos prioritises variants using rule-based **logic modules**, each aligned with specific ACMG/AMP evidence criteria.
+The preparation workflow extends the PanelApp cache with OMIM disease panels built from the closest
+non-future HPO release. It keeps the unmodified PanelApp download as `panelapp_YYYY-MM.json.bk` and
+writes the combined PanelApp + OMIM cache to the usual `panelapp_YYYY-MM.json` path, so downstream
+Talos inputs do not change. When `--evidence_date YYYY-MM-DD` is supplied:
 
+- `DownloadClinVarFiles` fetches the matching monthly ClinVar archive snapshot (`YYYY-MM`).
+- `DownloadPanelApp` queries the latest version of each panel on or before that date from the
+  PanelApp API and builds OMIM panels from the closest non-future HPO release.
+- Result timestamps (`first_tagged`, `evidence_last_updated`, category dates, phenotype match dates,
+  and newly-green dates) use `TALOS_EVIDENCE_DATE` rather than the wall-clock execution date.
 
-### **Module Types**
+OMIM gene-panel associations use confidence `4`. This is a report category and source marker, not a
+confidence higher than PanelApp Green (`3`). The cohort panel parser always admits OMIM associations
+alongside PanelApp associations that meet `GeneratePanelData.confidence_level`; the default threshold
+of `3` therefore includes PanelApp Green and OMIM. Talos retains a separate PanelApp-only confidence
+for Green-history tracking, so OMIM support does not trigger a "newly Green" event or persist after
+that support is removed.
 
-- **Primary**: sufficient to trigger reporting on their own (e.g. ClinVar_PLP)
+The HTML confidence filter includes `🟣 OMIM` in addition to Green, Amber, Red, and Unknown. A mixed
+result displays its highest PanelApp classification and the OMIM marker side by side (for example,
+`🟢🟣`); filtering is multi-label, so mixed PanelApp/OMIM results remain visible when either filter
+is checked. Expanded details list only panels relevant to that candidate gene.
 
-- **Supporting**: used only as second hits in recessive genes (e.g. AlphaMissense)
+### Participant-specific MOI and default panel fallback
 
-### **Standard Modules**
+- **Participant-specific MOI**: `UnifiedPanelAppParser` retains per-panel MOI (`panel_mois`) on genes,
+  STRs, and CNV regions, and `ValidateMOI` evaluates each participant under the consensus MOI of only
+  the panels applicable to that participant (plus custom panel `0` overrides).
+- **`GeneratePanelData.default_panel_only_without_matches`** (default `false`): when `true`, the
+  `default_panel` (e.g. Mendeliome `137`) is only applied to participants who have no HPO-matched
+  panels (forced and custom panels do not count as matches), reducing false positives in participants
+  with phenotype-matched panels.
 
-| **Module**          | **Description**                                                                                                                      |
-|---------------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| ClinVar P/LP        | Pathogenic or Likely Pathogenic by ClinvArbitration                                                                                  |
-| ClinVar Recent Gene | P/LP in a PanelApp “new” gene (became Green within the recency window configured by `GeneratePanelData.within_x_months`, default 24) |
-| High Impact         | Predicted high-impact protein consequences                                                                                           |
-| De Novo             | Confirmed de novo in affected individual                                                                                             |
-| PM5                 | Missense in codon with known pathogenic variant                                                                                      |
-| LofSV               | Predicted loss-of-function structural variant                                                                                        |
-| ClinVar 0-star      | P/LP with 0 gold stars in ClinVar [Supporting category]                                                                              |
-| AlphaMissense       | AlphaMissense-predicted pathogenic missense variant  [Supporting category]                                                           |
+### Structural variant enhancements
 
-Each module can be configured through the `.toml` config file (see [Configuration.md](docs/Configuration.md)), up- or down-rating the significance of any individual module depending on the preferences of the deployment host.
+- **Intragenic exon duplications as LoF**: `run_sv_filtering.py` unions `PREDICTED_INTRAGENIC_EXON_DUP`
+  into `lof` alongside `PREDICTED_LOF` so exon-duplication SVs are evaluated as LoF candidates.
+- **Per-gene SV history**: `annotate_variant_dates_using_prior_results()` keys prior history on
+  `(coordinate, gene)` rather than coordinate alone, so multi-gene SVs track panel confidence,
+  phenotype match, and newly-green history independently per gene.
+- **SV caller and per-sample support metrics**: retains the originating `SV_CALLER` and per-sample
+  `AD`, `DP`, and `CN` metrics through SV filtering and displays them in the HTML report.
 
-### Outputs:
+### HTML report enhancements
 
- - `{outdir}/{cohort}_annotated` contains the annotated VCF shards and a manifest file.
- - `{outdir}/{cohort}_analysis_YYYYMMDD` will contain the analysis outputs (HTML/JSON).
- - `{outdir}/talos_input_<runDate>.tsv` is a file containing the same rows as the input for this run, but with the 'history' column pointing to output of the current analysis. This is designed to simplify setting up the next run, so long as the filepaths remain static.
+- **Per-sample call metrics (AD/DP/GQ)**: small-variant (including mito) results retain `AD`, `DP`,
+  and `GQ` for carriers and their family members, displayed inline for the proband (`Alt/DP | GQ`)
+  and beside each family member in the expanded row.
+- **Candidates filter**: adds an `All / New or Updated / New` filter anchored to the run's evidence
+  date (`run_date`), matching the update emojis (with hover tooltips explaining each status emoji).
+- **SpliceAI2 component breakdown**: displays which splice component(s) (`donor gain`, `donor loss`,
+  `acceptor gain`, `acceptor loss`) match `spliceai2_summary_score` along with signed distances when encoded.
+- **Sub-cohort filtering and split reports (`cohort_map`)**: optional TSV/CSV (first two columns `family_id`,
+  `cohort`; extra columns such as `processed_date` are ignored) or JSON mapping `family_id` to sub-cohort adds a
+  Cohort filter to the main HTML report and writes isolated per-cohort HTML reports alongside it, grouping unmapped
+  families under `Other`.
 
-## **📓 Citation**
+### Normalization and cohort merging scripts
+
+Per-family small-variant, SV/CNV (DRAGEN, pbsv, HiFiCNV, Sawfish), and PED/HPO normalization and unified
+`families.tsv` cohort merging scripts live in
+[`scripts/normalization_merging`](scripts/normalization_merging).
+
+---
+
+## CCM-specific changes
+
+### PanelApp, OMIM integration, and retrospective evidence
+
+The preparation workflow extends the PanelApp cache with OMIM disease panels built from the closest
+non-future HPO release. It keeps the unmodified PanelApp download as `panelapp_YYYY-MM.json.bk` and
+writes the combined PanelApp + OMIM cache to the usual `panelapp_YYYY-MM.json` path, so downstream
+Talos inputs do not change. When `--evidence_date YYYY-MM-DD` is supplied:
+
+- `DownloadClinVarFiles` fetches the matching monthly ClinVar archive snapshot (`YYYY-MM`).
+- `DownloadPanelApp` queries the latest version of each panel on or before that date from the
+  PanelApp API and builds OMIM panels from the closest non-future HPO release.
+- Result timestamps (`first_tagged`, `evidence_last_updated`, category dates, phenotype match dates,
+  and newly-green dates) use `TALOS_EVIDENCE_DATE` rather than the wall-clock execution date.
+
+OMIM gene-panel associations use confidence `4`. This is a report category and source marker, not a
+confidence higher than PanelApp Green (`3`). The cohort panel parser always admits OMIM associations
+alongside PanelApp associations that meet `GeneratePanelData.confidence_level`; the default threshold
+of `3` therefore includes PanelApp Green and OMIM. Talos retains a separate PanelApp-only confidence
+for Green-history tracking, so OMIM support does not trigger a "newly Green" event or persist after
+that support is removed.
+
+The HTML confidence filter includes `🟣 OMIM` in addition to Green, Amber, Red, and Unknown. A mixed
+result displays its highest PanelApp classification and the OMIM marker side by side (for example,
+`🟢🟣`); filtering is multi-label, so mixed PanelApp/OMIM results remain visible when either filter
+is checked. Expanded details list only panels relevant to that candidate gene.
+
+### Participant-specific MOI and default panel fallback
+
+- **Participant-specific MOI**: `UnifiedPanelAppParser` retains per-panel MOI (`panel_mois`) on genes,
+  STRs, and CNV regions, and `ValidateMOI` evaluates each participant under the consensus MOI of only
+  the panels applicable to that participant (plus custom panel `0` overrides).
+- **`GeneratePanelData.default_panel_only_without_matches`** (default `false`): when `true`, the
+  `default_panel` (e.g. Mendeliome `137`) is only applied to participants who have no HPO-matched
+  panels (forced and custom panels do not count as matches), reducing false positives in participants
+  with phenotype-matched panels.
+
+### Structural variant enhancements
+
+- **Intragenic exon duplications as LoF**: `run_sv_filtering.py` unions `PREDICTED_INTRAGENIC_EXON_DUP`
+  into `lof` alongside `PREDICTED_LOF` so exon-duplication SVs are evaluated as LoF candidates.
+- **Per-gene SV history**: `annotate_variant_dates_using_prior_results()` keys prior history on
+  `(coordinate, gene)` rather than coordinate alone, so multi-gene SVs track panel confidence,
+  phenotype match, and newly-green history independently per gene.
+- **SV caller and per-sample support metrics**: retains the originating `SV_CALLER` and per-sample
+  `AD`, `DP`, and `CN` metrics through SV filtering and displays them in the HTML report.
+
+### HTML report enhancements
+
+- **Per-sample call metrics (AD/DP/GQ)**: small-variant (including mito) results retain `AD`, `DP`,
+  and `GQ` for carriers and their family members, displayed inline for the proband (`Alt/DP | GQ`)
+  and beside each family member in the expanded row.
+- **Candidates filter**: adds an `All / New or Updated / New` filter anchored to the run's evidence
+  date (`run_date`), matching the update emojis (with hover tooltips explaining each status emoji).
+- **SpliceAI2 component breakdown**: displays which splice component(s) (`donor gain`, `donor loss`,
+  `acceptor gain`, `acceptor loss`) match `spliceai2_summary_score` along with signed distances when encoded.
+- **Sub-cohort filtering and split reports (`cohort_map`)**: optional TSV/CSV (first two columns `family_id`,
+  `cohort`; extra columns such as `processed_date` are ignored) or JSON mapping `family_id` to sub-cohort adds a
+  Cohort filter to the main HTML report and writes isolated per-cohort HTML reports alongside it, grouping unmapped
+  families under `Other`.
+
+### Normalization and cohort merging scripts
+
+Per-family small-variant, SV/CNV (DRAGEN, pbsv, HiFiCNV, Sawfish), and PED/HPO normalization and unified
+`families.tsv` cohort merging scripts live in
+[`scripts/normalization_merging`](scripts/normalization_merging).
+
+---
+
+## Citation
 
 If you use Talos in your research or clinical workflow, please cite:
 
 > Welland MJ, Ahlquist KD, De Fazio P, et al. _Scalable automated reanalysis of genomic data in research and clinical rare disease cohorts._ Nat Med (2026). https://doi.org/10.1038/s41591-026-04477-5
 
-
 BibTeX:
 
-```
+```bibtex
 @article{welland2026talos,
   title     = {Scalable automated reanalysis of genomic data in research and clinical rare disease cohorts},
   author    = {Welland, Matthew J and Ahlquist, KD and De Fazio, Paul and Austin-Tse, Christina and Pais, Lynn and Wedd, Laura and Bryen, Samantha and Rius, Rocio and Franklin, Michael and Hall, Giles and et al.},
