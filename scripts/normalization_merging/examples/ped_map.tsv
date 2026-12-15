@@ -1,0 +1,8 @@
+# original_id	new_id
+# Two tab-separated columns, no header row (blank lines and # lines are ignored).
+# Lists every sample to keep for the family; output PED rows follow this order.
+# Samples present in the raw PED but omitted here are dropped (and any parent not listed becomes 0).
+# For a singleton without --ped, list exactly one row.
+RAW_FAM001_PROBAND	FAM001_1
+RAW_FAM001_FATHER	FAM001_2
+RAW_FAM001_MOTHER	FAM001_3
