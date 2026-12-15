@@ -57,7 +57,6 @@ class Drop(Exception):
     """Raised by the record rules to drop a record; the message is the QC reason."""
 
 
-
 class Record:
     """One VCF data line. INFO is an ordered dict; flags have the value None."""
 
@@ -116,7 +115,6 @@ def stream(upstream: list[list[str]], downstream: list[str], transform) -> None:
     failed = [" ".join(p.args) for p in procs + [sink] if p.wait() != 0]
     if failed:
         raise RuntimeError("command failed: " + " | ".join(failed))
-
 
 
 def svtype_of(rec: Record, caller: str) -> str:
@@ -230,8 +228,8 @@ def new_genotype(gt: str, cn: str, caller: str) -> str:
         return "0/0"
 
     if len(alleles) == 2 and alleles.count(".") == 1:
-        # half-missing (./1 for DRAGEN CNV and Sawfish gains, ./0): Hail cannot hold partial calls and makes them fully missing,
-        # which would lose those carriers
+        # half-missing (./1 for DRAGEN CNV and Sawfish gains, ./0): Hail cannot hold partial calls and makes them
+        # fully missing, which would lose those carriers
         known = alleles[0] if alleles[1] == "." else alleles[1]
         return "0/0" if known == "0" else "0/" + known
     return gt
@@ -338,7 +336,6 @@ def fix_records(lines, caller: str, qc: dict, dropped: Counter, changed: Counter
     qc["records_out_record_fixes"] = sum(svtypes.values())
 
 
-
 def normalise(args, work: Path) -> dict:
     out = Path(args.out)
     prefix = str(out)[: -len(".vcf.gz")]
@@ -346,9 +343,9 @@ def normalise(args, work: Path) -> dict:
 
     qc["records_raw"] = sum(count_records(Path(v)) for v in args.inputs)
 
-    # 1. hificnv with several inputs: one family VCF, exactly as crg2-pacbio cnvreport.smk (rules bcftools_merge and
-    #    truvari_collapse, on the raw per-sample VCFs). Its output (cnv/{family}.cnv.truvari.merge[.fix.CIPOS].vcf)
-    #    can instead be given here as the single input, which skips this step.
+    # hificnv with several inputs: one family VCF, exactly as crg2-pacbio cnvreport.smk (rules bcftools_merge and
+    # truvari_collapse, on the raw per-sample VCFs). Its output (cnv/{family}.cnv.truvari.merge[.fix.CIPOS].vcf) can
+    # instead be given here as the single input, which skips this step.
     stage = Path(args.inputs[0])
     if len(args.inputs) > 1:
         if shutil.which(TRUVARI) is None:
@@ -362,29 +359,29 @@ def normalise(args, work: Path) -> dict:
         run([TRUVARI, "collapse", "-i", str(merged), "-o", str(stage), "-c", str(work / "removed.vcf")]
             + HIFICNV_COLLAPSE + (["-f", args.ref] if args.ref else []))
         # keep the collapsed-away records for inspection
-        run(["bcftools", "sort", "-T", str(work), "-Oz", "-o", f"{prefix}.truvari_removed.vcf.gz", str(work / "removed.vcf")])
+        run(["bcftools", "sort", "-T", str(work), "-Oz", "-o", f"{prefix}.truvari_removed.vcf.gz",
+             str(work / "removed.vcf")])
         qc["records_after_bcftools_merge"] = count_records(merged)
         qc["records_after_truvari_collapse"] = sum(1 for line in stage.open() if not line.startswith("#"))
 
-    # 2. PASS + canonical contigs (-t streams, so an unindexed or plain-text input works too)
-    # keep PASS calls on chr1-22, X and Y (Talos drops non-PASS SVs anyway)
+    # keep PASS calls on chr1-22, X and Y (Talos drops non-PASS SVs anyway); -t streams, so an unindexed or
+    # plain-text input works too
     passed = work / "pass.vcf.gz"
     run(["bcftools", "view", "-f", "PASS", "-t", ",".join(CANONICAL), "-Oz", "-o", str(passed), str(stage)])
     qc["records_pass_canonical"] = count_records(passed)
 
-    # 3. sample subset, records with an ALT allele; dragen-cnv split; 4. record fixes (Python)
     # keep the requested samples (in that order); -m 2 removes records without an ALT allele
     # (DRAGEN CNV copy-neutral blocks, ALT ".")
     view = ["bcftools", "view"] + (["-s", args.samples] if args.samples else []) + ["-m", "2", "-Ou", str(passed)]
     # dragen-cnv: split <DEL>,<DUP> sites into one record per ALT; other callers pass through unchanged
-    split = ["bcftools", "norm", "-m", "-any", "-Ov", "-"] if args.caller == "dragen-cnv" else ["bcftools", "view", "-Ov", "-"]
+    split = (["bcftools", "norm", "-m", "-any", "-Ov", "-"] if args.caller == "dragen-cnv"
+             else ["bcftools", "view", "-Ov", "-"])
     fixed = work / "fixed.vcf.gz"
     dropped, changed, svtypes = Counter(), Counter(), Counter()
     # Python record fixes (fix_record): SVTYPE, SVLEN (drop < 50 bp), CIPOS clamp, BND partner, genotypes, SV_CALLER
     stream([view, split], ["bcftools", "view", "-Oz", "-o", str(fixed), "-"],
            lambda lines: fix_records(lines, args.caller, qc, dropped, changed, svtypes))
 
-    # 5. carriers only; 6. sort
     carriers = work / "carriers.vcf.gz"
     # remove records where no kept sample carries the ALT (e.g. a joint VCF's call only in a sample not kept)
     run(["bcftools", "view", "-i", 'GT="alt"', "-Oz", "-o", str(carriers), str(fixed)])
@@ -415,12 +412,16 @@ def normalise(args, work: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Normalise one family's SV or CNV calls from one caller into a Talos-ready VCF.")
-    parser.add_argument("--caller", required=True, choices=CALLERS)
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--samples", default="")
-    parser.add_argument("--ref")
-    parser.add_argument("inputs", nargs="+")
+    parser = argparse.ArgumentParser(
+        description="Normalise one family's SV or CNV calls from one caller into a Talos-ready VCF.")
+    parser.add_argument("--caller", required=True, choices=CALLERS, help="Caller that wrote the input VCF(s)")
+    parser.add_argument("--out", required=True, help="Output normalised VCF path (must end in .vcf.gz)")
+    parser.add_argument("--samples", default="",
+                        help="Comma-separated samples to keep, in this order (default: all; for hificnv applied "
+                             "after the family merge)")
+    parser.add_argument("--ref", help="Reference FASTA passed to truvari for the hificnv family merge (optional)")
+    parser.add_argument("inputs", nargs="+",
+                        help="The family's SV or CNV VCF; several only for hificnv (one per sample, indexed)")
     args = parser.parse_args()
 
     if not args.out.endswith(".vcf.gz"):

@@ -84,10 +84,12 @@ def check_input(vcf: str) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Normalise one small-variant VCF for the cohort merge.")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--ref", default=REFERENCE)
-    parser.add_argument("--samples", default="")
-    parser.add_argument("input")
+    parser.add_argument("--out", required=True, help="Output normalised VCF path (must end in .vcf.gz)")
+    parser.add_argument("--ref", default=REFERENCE,
+                        help="GRCh38 reference FASTA used by Talos, with its .fai (default: %(default)s)")
+    parser.add_argument("--samples", default="",
+                        help="Comma-separated samples to keep, in this order (default: all)")
+    parser.add_argument("input", help="Small-variant VCF to normalise (may be joint-called)")
     args = parser.parse_args()
 
     out = Path(args.out)

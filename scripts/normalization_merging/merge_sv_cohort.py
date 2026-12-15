@@ -40,15 +40,14 @@ ADDED_INFO = {
 # written by finalise(); AC/AN/AF and their _MALE / _FEMALE versions come from bcftools +fill-tags
 COUNT_INFO = {
     "N_HET": "Number=1,Type=Integer,Description=\"Number of samples with a heterozygous genotype\"",
-    "N_HOMALT": "Number=1,Type=Integer,Description=\"Number of samples with a homozygous (or hemizygous) ALT genotype\"",
+    "N_HOMALT": "Number=1,Type=Integer,Description=\"Number of samples with a homozygous (or hemizygous) ALT "
+                "genotype\"",
 }
 # symbolic ALTs written for sequence-resolved records (finalise -> make_symbolic); keyed by SVTYPE
 SYMBOLIC_HEADER = {"DEL": "Deletion", "INS": "Insertion", "DUP": "Duplication", "INV": "Inversion"}
 
 
-# --------------------------------------------------------------------------------------------- plumbing
-# (same helpers as normalize_sv.py; kept here so each script stands alone)
-
+# the helpers below are the same as in normalize_sv.py, kept here so each script stands alone
 def run(cmd: list[str]) -> str:
     return subprocess.run([str(c) for c in cmd], check=True, stdout=subprocess.PIPE, universal_newlines=True).stdout
 
@@ -109,8 +108,6 @@ def vcf_samples(vcf: Path) -> list[str]:
     return run(["bcftools", "query", "-l", vcf]).split()
 
 
-# --------------------------------------------------------------------------------------------- inputs
-
 def read_table(path: Path) -> tuple[list[dict], list[str]]:
     """Families from the table with at least one SV/CNV VCF, plus skipped family IDs."""
     with path.open(newline="") as handle:
@@ -162,8 +159,6 @@ def read_table(path: Path) -> tuple[list[dict], list[str]]:
     return families, skipped
 
 
-# --------------------------------------------------------------------------------------------- steps
-
 def unique_id_and_priority(lines, tag: int):
     """Python step of harmonise(): unique ID and QUAL := caller priority, originals kept in INFO."""
     n = 0
@@ -184,7 +179,8 @@ def unique_id_and_priority(lines, tag: int):
 
 
 def harmonise(vcf: Path, tag: int, samples: list[str], out: Path) -> Path:
-    """Shared fields only (bcftools annotate -x); unique ID and QUAL := caller priority. Samples in the family's order."""
+    """Shared fields only (bcftools annotate -x); unique ID and QUAL := caller priority. Samples in the family's
+    order."""
     # fields to remove listed from the header: the keep-list form (-x ^FORMAT/...) fails if none of them is present
     header = run(["bcftools", "view", "-h", vcf])
     remove = [f"{kind}/{field}" for kind, field in re.findall(r"^##(INFO|FORMAT)=<ID=([^,>]+)", header, flags=re.M)
@@ -290,10 +286,15 @@ def finalise(vcf: Path, out: Path, sex_of: dict[str, str], work: Path, qc: list[
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Merge per-family normalised SV/CNV VCFs into one Talos-ready cohort VCF.")
-    parser.add_argument("--table", required=True, type=Path)
-    parser.add_argument("--out", required=True, help="output prefix")
+    parser = argparse.ArgumentParser(
+        description="Merge per-family normalised SV/CNV VCFs into one Talos-ready cohort VCF.")
+    parser.add_argument("--table", required=True, type=Path,
+                        help="families.tsv with columns family_id, sv_vcf and/or cnv_vcf, ped (extra columns ignored)")
+    parser.add_argument("--out", required=True,
+                        help="Output prefix: writes <out>.vcf.gz, .collapsed.vcf.gz, .truvari_removed.pass1/2.vcf.gz, "
+                             ".qc.txt")
     args = parser.parse_args()
+    # --out is a prefix: <out>.vcf.gz, .collapsed.vcf.gz, .truvari_removed.pass1/2.vcf.gz, .qc.txt
     out = args.out
     if Path(out + ".vcf.gz").exists():
         sys.exit(f"output exists, not overwriting: {out}.vcf.gz")
@@ -316,7 +317,7 @@ def main() -> None:
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=Path(out).name + ".work.", dir=Path(out).parent))
     try:
-        # 1 + 2. harmonise; one VCF per family
+        # harmonise each VCF (shared fields, unique IDs, caller priority as QUAL); one VCF per family
         family_vcfs, tag = [], 0
         for fam in families:
             parts = []
@@ -331,7 +332,7 @@ def main() -> None:
                 run(["bcftools", "concat", "-a", "-Oz", "-o", combined] + parts)
                 family_vcfs.append(index(combined))
 
-        # 3. merge families; missing genotypes stay ./.
+        # merge the families; missing genotypes stay ./.
         merged = work / "merged.vcf.gz"
         if len(family_vcfs) == 1:
             shutil.copy(family_vcfs[0], merged)
@@ -342,7 +343,7 @@ def main() -> None:
         index(merged)
         qc.append(f"records merged: {count_records(merged)}")
 
-        # 4. truvari: pass 1 on everything, pass 2 on large DEL/DUP only
+        # truvari: pass 1 on everything, pass 2 on large DEL/DUP only
         p1 = collapse(merged, PASS1, work / "p1.vcf.gz", Path(out + ".truvari_removed.pass1.vcf.gz"), work)
         qc.append(f"records after truvari pass 1: {count_records(p1)}")
         # split pass 1's output into large DEL/DUP (pass 2) and everything else (kept as is)
@@ -358,7 +359,7 @@ def main() -> None:
         index(collapsed)
         qc.append(f"records after truvari pass 2: {count_records(collapsed)}")
 
-        # 5 + 6. final tags and checks
+        # final tags (missing -> 0/0, AC/AN/AF overall and per sex, N_HET/N_HOMALT, symbolic ALTs) and checks
         final = work / "final.vcf.gz"
         finalise(collapsed, final, sex_of, work, qc)
         # all checks passed: move to the final name
