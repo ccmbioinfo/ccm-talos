@@ -7,7 +7,7 @@ run each script and what it does.
 | Script | In | Out |
 |---|---|---|
 | `normalize_small_variants.py` | one small-variant VCF (can be joint-called) | normalised VCF |
-| `merge_small_variant_cohort.py` | normalised small-variant VCFs (`--table`, `--list`, or args) | one cohort small-variant VCF |
+| `merge_small_variant_cohort.py` | `families.tsv` (`family_id`, `snv_vcf`) | one cohort small-variant VCF |
 | `normalize_sv.py` | one family's SV or CNV VCF(s) from one caller | normalised VCF |
 | `merge_sv_cohort.py` | `families.tsv` (`family_id`, `sv_vcf`, `cnv_vcf`, `ped`) | one cohort SV/CNV VCF |
 | `normalize_ped_hpo.py` | one family's optional PED, optional HPO, and sample ID map | normalised 6-col PED + normalised HPO |
@@ -16,8 +16,8 @@ run each script and what it does.
 To prepare a cohort for TALOS, normalize each family's small-variant VCF, SV/CNV VCF(s), and PED/HPO files, then merge
 them across the cohort. All three cohort merge scripts (`merge_small_variant_cohort.py`, `merge_sv_cohort.py`,
 `merge_ped_cohort.py`) accept the same `families.tsv` table (`family_id`, `snv_vcf`, `sv_vcf`, `cnv_vcf`, `ped`, `hpo`,
-and optional `cohort`, `processed_date`) and each reads only the columns it needs. Long-read and short-read samples can
-be merged together.
+and optional `cohort`, `processed_date`; see [`examples/families.tsv`](examples/families.tsv)) and each reads only the
+columns it needs. Long-read and short-read samples can be merged together.
 
 ## Requirements
 
@@ -51,7 +51,7 @@ Each VCF is normalized as follows:
 - Remove DRAGEN `FORMAT/LOD`, which is defined differently between DRAGEN versions and breaks the merge and TALOS
 - Remove the GLnexus `MONOALLELIC` filter (PacBio small variants), which marks an allele at an overlapping site that
   could not be joined into one multi-allelic record rather than a quality failure. TALOS drops every non-PASS small
-  variant: `bcftools annotate -x FILTER/MONOALLELIC`
+  variant, but these ones are not poor quality so we want to keep: `bcftools annotate -x FILTER/MONOALLELIC`
 - Left-align against the GRCh38 reference used by TALOS and split multi-allelic sites into one record per allele:
   `bcftools norm -f ref.fa --check-ref e -m -any`
 - Set half-missing genotypes (`./1`, written by GLnexus) to `0/1`, and `./0` to `0/0`. `cyvcf2` treats partial calls as unknown, which would lose those carriers:
@@ -62,14 +62,12 @@ Each VCF is normalized as follows:
 
 ```bash
 module load bcftools
-python3 merge_small_variant_cohort.py --out OUT.vcf.gz --threads 8 --table families.tsv
-# or via --list / positional args:
-python3 merge_small_variant_cohort.py --out OUT.vcf.gz --threads 8 [--list vcfs.txt] [FAM1.vcf.gz ...]
+python3 merge_small_variant_cohort.py --table families.tsv --out OUT.vcf.gz --threads 8
 ```
 
-- Inputs are `normalize_small_variants.py` outputs, one per family, given via `--table` (`snv_vcf` column; extra
-  columns ignored, rows with a blank `snv_vcf` skipped and noted in `.qc.txt`), `--list` (one path per line), and/or
-  positional arguments. No sample may be in two inputs.
+- `--table`: `families.tsv` (see [`examples/families.tsv`](examples/families.tsv) and `merge_sv_cohort.py` below); its `snv_vcf` column holds the
+  `normalize_small_variants.py` outputs, one per family. Extra columns are ignored, and rows with a blank `snv_vcf`
+  are skipped and noted in `.qc.txt`. At least two inputs; no sample may be in two of them.
 - Outputs: `OUT.vcf.gz` (+ `.tbi`), `OUT.qc.txt`.
 
 The normalized family VCFs are then merged:
@@ -177,9 +175,9 @@ TRUVARI=/hpf/tools/alma8/truvari/5.1.1/bin/truvari
 python merge_sv_cohort.py --table families.tsv --out cohort/sv_cnv
 ```
 
-`families.tsv` - tab-separated, header row, one row per family (extra columns such as `snv_vcf`, `hpo`, `cohort`, and
-`processed_date` are ignored, so the same table can be shared with `merge_small_variant_cohort.py` and
-`merge_ped_cohort.py`):
+`families.tsv` - tab-separated, header row, one row per family (see [`examples/families.tsv`](examples/families.tsv)
+for additional combinations; extra columns such as `snv_vcf`, `hpo`, `cohort`, and `processed_date` are ignored, so the
+same table can be shared with `merge_small_variant_cohort.py` and `merge_ped_cohort.py`):
 
 ```
 family_id   snv_vcf                  sv_vcf                        cnv_vcf                              ped             hpo                 cohort     processed_date
@@ -241,8 +239,8 @@ python3 normalize_ped_hpo.py \
     [--force]
 ```
 
-- `--map`: two tab-separated columns (`original_id<TAB>new_id`), one row per sample to keep (blank and `#` lines
-  ignored). Output PED rows follow map order.
+- `--map`: two tab-separated columns (`original_id<TAB>new_id`), one row per sample to keep (no header; blank and `#`
+  lines ignored; see [`examples/ped_map.tsv`](examples/ped_map.tsv)). Output PED rows follow map order.
 - **With `--ped`**: renames sample, father, and mother through the map (parents not in the map become `0`), sets
   column 1 to `--family-id`, collapses identical duplicate rows (conflicting duplicates fail), and fails if any mapped
   sample is missing from the PED.
@@ -262,8 +260,8 @@ python3 merge_ped_cohort.py --table families.tsv --out cohort/cohort.talos.ped \
     [--force]
 ```
 
-- Uses `family_id`, `ped`, and `hpo` (plus optional `cohort` and `processed_date`) from `families.tsv`; extra columns
-  such as `snv_vcf`, `sv_vcf`, `cnv_vcf` are ignored.
+- Uses `family_id`, `ped`, and `hpo` (plus optional `cohort` and `processed_date`) from `families.tsv` (see
+  [`examples/families.tsv`](examples/families.tsv)); extra columns such as `snv_vcf`, `sv_vcf`, `cnv_vcf` are ignored.
 - Validates each family's normalized 6-column PED (`family_id` matches, valid `0/1/2` sex/phenotype, non-zero parents
   exist in the same family, no duplicate sample or family IDs across the cohort).
 - Attaches the family's comma-separated `HP:` terms as column 7 on every affected row (`phenotype == 2`); unaffected
@@ -275,14 +273,3 @@ python3 merge_ped_cohort.py --table families.tsv --out cohort/cohort.talos.ped \
   is present), ready for Talos's `cohort_map` input TSV column / `--cohort_map`. Non-blank `processed_date` values are
   validated as `YYYY-MM-DD`, and families with a blank `cohort` fall under `Other` in Talos.
 - Outputs: `OUT` (Talos cohort PED, no header), `<OUT>.qc.txt`, and optional `<base>.cohort_map.tsv`.
-
-## Environment setup
-
-```bash
-conda activate /hpf/largeprojects/ccmbio/rkhan/envs/grail
-module load bcftools
-export TRUVARI=/hpf/tools/alma8/truvari/5.1.1/bin/truvari
-python3 merge_sv_cohort.py --table families.tsv --out cohort/sv_cnv
-```
-
-Activate conda first, then `module load bcftools`, so the module's bcftools comes first on PATH.

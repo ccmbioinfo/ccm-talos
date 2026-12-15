@@ -1,0 +1,7 @@
+family_id	snv_vcf	sv_vcf	cnv_vcf	ped	hpo	cohort	processed_date
+FAM001	/path/to/norm/FAM001.snv.vcf.gz	/path/to/norm/FAM001.sv.pbsv.vcf.gz	/path/to/norm/FAM001.cnv.hificnv.vcf.gz	/path/to/norm/FAM001.ped	/path/to/norm/FAM001.hpo.txt	cohort_A	2026-01-15
+FAM002	/path/to/norm/FAM002.snv.vcf.gz	/path/to/norm/FAM002.sv.dragen-sv.vcf.gz	/path/to/norm/FAM002.cnv.dragen-cnv.vcf.gz	/path/to/norm/FAM002.ped	/path/to/norm/FAM002.hpo.txt	cohort_B	2026-02-01
+FAM003	/path/to/norm/FAM003.snv.vcf.gz	/path/to/norm/FAM003.sv.sawfish.vcf.gz		/path/to/norm/FAM003.ped	/path/to/norm/FAM003.hpo.txt	cohort_A	2026-02-10
+FAM004	/path/to/norm/FAM004.snv.vcf.gz	/path/to/norm/FAM004.sv.dragen-sv.vcf.gz		/path/to/norm/FAM004.ped			2026-02-20
+FAM005	/path/to/norm/FAM005.snv.vcf.gz			/path/to/norm/FAM005.ped	/path/to/norm/FAM005.hpo.txt	cohort_B	
+FAM006			/path/to/norm/FAM006.cnv.hificnv.vcf.gz	/path/to/norm/FAM006.ped	/path/to/norm/FAM006.hpo.txt	cohort_A	2026-03-01
