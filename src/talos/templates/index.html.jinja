@@ -112,16 +112,19 @@
 
                         <h5>Flags</h5>
                         <p class="mb-1">
-                            <span class="badge text-bg-warning">AB Ratio</span>  allele balance falls outside the expected ranges (≤0.15 overall, outside 0.25–0.75 for hets, or ≤0.85 for homs)
+                            <span class="badge text-bg-warning">Low GQ</span> genotype quality (GQ) is below 20.
                         </p>
                         <p class="mb-1">
-                            <span class="badge text-bg-warning">Low Read Depth</span> read depth (AD) for the sample is below the minimum threshold (default: 10)
+                            <span class="badge text-bg-warning">AB Ratio</span> allele balance is outside expected ranges (≤0.15 overall, outside 0.25–0.75 for het, or ≤0.85 for hom).
                         </p>
                         <p class="mb-1">
-                            <span class="badge text-bg-warning">Ambiguous Cat.1 MOI</span> applied to AD Talos candidates that are P/LP in ClinVar but the gene is associated with both dominant and recessive disorders inheritance in PanelApp.
+                            <span class="badge text-bg-warning">Low Read Depth</span> read depth (DP) is below the minimum threshold (default: 10); ClinVar P/LP calls are retained with this flag.
                         </p>
                         <p class="mb-1">
-                            <span class="badge text-bg-warning">Affected female with heterozygous variant in XLR gene</span> for females, we evaluate biallelic genes under a pseudo-dominant model, to detect plausible variants in the event of skewed x-inactivation.
+                            <span class="badge text-bg-warning">Ambiguous Cat.1 MOI</span> ClinVar P/LP variant reported under a dominant model in a gene associated with both dominant and recessive inheritance.
+                        </p>
+                        <p class="mb-1">
+                            <span class="badge text-bg-warning">Affected female with heterozygous variant in XLR gene</span> heterozygous call in an affected female for a biallelic/X-linked recessive gene.
                         </p>
                         <br>
 
@@ -454,6 +457,34 @@
                 .replace(/'/g, "&#039;");
         }
 
+        function formatAf(val) {
+            if (val === undefined || val === null) {
+                return 'N/A';
+            }
+            var num = parseFloat(val);
+            if (!isFinite(num)) {
+                return 'N/A';
+            }
+            if (num === 0) {
+                return '0';
+            }
+            return num.toExponential(2).replace('e+', 'e');
+        }
+
+        function formatCollapsibleList(items, limit) {
+            if (items.length <= limit) {
+                return items.join(' &middot; ');
+            }
+            var visible = items.slice(0, limit).join(' &middot; ');
+            var hidden = items.slice(limit).join(' &middot; ');
+            var remaining = items.length - limit;
+            return visible
+                + '<details class="mt-1">'
+                + '<summary class="text-primary" style="cursor: pointer;">Show ' + remaining + ' more (' + items.length + ' total)</summary>'
+                + '<div class="mt-1">' + hidden + '</div>'
+                + '</details>';
+        }
+
         function parseDataAttribute(tr, attribute, fallback) {
             var value = tr.attr(attribute);
             if (value === undefined || value === null) {
@@ -674,19 +705,11 @@
                     if (!gnomadId) {
                         gnomadId = rowData.variantCoords.replace(':', '-');
                     }
-                    var gnomadAfVal = variantData.info.gnomad_af;
-                    var gnomadAf = 'N/A';
-                    if (gnomadAfVal !== undefined && gnomadAfVal !== null && !isNaN(parseFloat(gnomadAfVal))) {
-                        gnomadAf = parseFloat(gnomadAfVal).toFixed(5);
-                    }
-                    html += 'gnomAD 4.1: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(gnomadId) + '?dataset=gnomad_r4" target="_blank"> AC:' + escapeHtml(String(variantData.info.gnomad_ac)) + ' AF: ' + escapeHtml(String(gnomadAf)) + '</a>';
+                    var gnomadAf = formatAf(variantData.info.gnomad_af);
+                    html += 'gnomAD 4.1: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(gnomadId) + '?dataset=gnomad_r4" target="_blank"> AC:' + escapeHtml(String(variantData.info.gnomad_ac)) + ' AF: ' + escapeHtml(gnomadAf) + '</a>';
                 } else if (rowData.variantType === 'StructuralVariant' && variantData.info.gnomad_key) {
-                    var svAfVal = variantData.info.gnomad_sv_af;
-                    var svAf = 'N/A';
-                    if (svAfVal !== undefined && svAfVal !== null && !isNaN(parseFloat(svAfVal))) {
-                        svAf = parseFloat(svAfVal).toFixed(5);
-                    }
-                    html += 'gnomAD 4.1 SV: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(String(variantData.info.gnomad_key)) + '?dataset=gnomad_sv_r4" target="_blank">AF: ' + escapeHtml(String(svAf)) + '</a>';
+                    var svAf = formatAf(variantData.info.gnomad_sv_af);
+                    html += 'gnomAD 4.1 SV: <a href="https://gnomad.broadinstitute.org/variant/' + encodeURIComponent(String(variantData.info.gnomad_key)) + '?dataset=gnomad_sv_r4" target="_blank">AF: ' + escapeHtml(svAf) + '</a>';
                 }
             }
             html += '</dd>';
@@ -833,10 +856,10 @@
 
             html += '</dl></div></div></div>';
 
-            html += '<div class="col-md-6"><div class="card"><div class="card-body">';
-            html += '<h5 class="card-title">Family Information</h5><dl class="row">';
+            html += '<div class="col-md-9 mt-3"><div class="card"><div class="card-body">';
+            html += '<h5 class="card-title">Family Information</h5><dl class="row mb-0">';
 
-            html += '<dt class="col-sm-4">Genotypes</dt><dd class="col-sm-8">';
+            html += '<dt class="col-sm-2">Genotypes</dt><dd class="col-sm-10">';
             Object.keys(genotypes).forEach(function(sampleId) {
                 if (familyMembers[sampleId] && familyDisplay[sampleId] && genotypes[sampleId]) {
                     var member = familyMembers[sampleId];
@@ -873,21 +896,25 @@
             });
             html += '</dd>';
 
-            html += '<dt class="col-sm-4">Phenotypes</dt><dd class="col-sm-8">';
+            html += '<dt class="col-sm-2">Phenotypes</dt><dd class="col-sm-10">';
+            var phenotypeItems = [];
             phenotypes.forEach(function(phenotype) {
                 if (phenotype && phenotype.id && phenotype.label) {
-                    html += escapeHtml(phenotype.id) + ' - ' + escapeHtml(phenotype.label) + '<br>';
+                    phenotypeItems.push(escapeHtml(phenotype.id) + ' - ' + escapeHtml(phenotype.label));
                 }
             });
+            html += formatCollapsibleList(phenotypeItems, 20);
             html += '</dd>';
 
-            html += '<dt class="col-sm-4">Panels</dt><dd class="col-sm-8">';
+            html += '<dt class="col-sm-2">Panels</dt><dd class="col-sm-10">';
+            var panelItems = [];
             Object.keys(panelDetails).forEach(function(panelId) {
                 var panel = panelDetails[panelId];
                 if (panel && panel.name) {
-                    html += escapeHtml(panel.name) + ' (' + escapeHtml(panelId) + ') v.' + escapeHtml(panel.version || 'N/A') + '<br>';
+                    panelItems.push(escapeHtml(panel.name) + ' (' + escapeHtml(panelId) + ') v.' + escapeHtml(panel.version || 'N/A'));
                 }
             });
+            html += formatCollapsibleList(panelItems, 10);
             html += '</dd>';
 
             html += '</dl></div></div>';
@@ -895,37 +922,56 @@
         html += '</div></div>';
 
             if (transcriptConsequences && transcriptConsequences.length > 0) {
-                html += '<div class="col-12 mt-3"><div class="card"><div class="card-body">';
-                html += '<h5 class="card-title">Transcript Consequences</h5>';
-                html += '<div class="table-responsive"><table class="table table-sm table-striped">';
-                html += '<thead class="table-dark"><tr>';
-                html += '<th>Gene</th><th>Transcript</th><th>Protein change</th><th>Consequence</th>';
-                html += '<th>Biotype</th><th>AlphaMissense</th>';
-                html += '</tr></thead><tbody>';
-
-                transcriptConsequences.forEach(function(csq) {
-                    if (csq) {
-                        var transcriptId = csq.transcript || csq.feature || '';
-                        html += '<tr>';
-                        html += '<td>' + escapeHtml(csq.gene || '') + '</td>';
-                        html += '<td><small>' + escapeHtml(transcriptId) + '</small></td>';
-                        var proteinChange = (csq.amino_acid_change || '');
-                        html += '<td><small>' + escapeHtml(proteinChange.trim()) + '</small>';
-                        if (csq.mane_id) {
-                            html += ' <span class="badge text-bg-info"> MANE - ' + escapeHtml(String(csq.mane_id)) + '</span>';
-                        }
-                        html += '</td>';
-                        html += '<td><small>' + escapeHtml(csq.consequence || '') + '</small></td>';
-                        html += '<td><small>' + escapeHtml(csq.biotype || '') + '</small></td>';
-                        html += '<td>' + escapeHtml(csq.am_class || '');
-                        if (csq.am_pathogenicity && typeof csq.am_pathogenicity === 'number') {
-                            html += ' (' + csq.am_pathogenicity.toFixed(2) + ')';
-                        }
-                        html += '</td></tr>';
-                    }
+                var maneRank = function(csq) {
+                    return csq.mane_status === 'MANE Select' ? 0 : (csq.mane_id ? 1 : 2);
+                };
+                var sortedCsq = transcriptConsequences.filter(Boolean).sort(function(a, b) {
+                    return maneRank(a) - maneRank(b);
                 });
 
-                html += '</tbody></table></div></div></div></div>';
+                var renderCsqRows = function(rows) {
+                    var out = '';
+                    rows.forEach(function(csq) {
+                        var transcriptId = csq.transcript || csq.feature || '';
+                        out += '<tr>';
+                        out += '<td>' + escapeHtml(csq.gene || '') + '</td>';
+                        out += '<td><small>' + escapeHtml(transcriptId) + '</small></td>';
+                        var proteinChange = (csq.amino_acid_change || '');
+                        out += '<td><small>' + escapeHtml(proteinChange.trim()) + '</small>';
+                        if (csq.mane_id) {
+                            out += ' <span class="badge text-bg-info"> MANE - ' + escapeHtml(String(csq.mane_id)) + '</span>';
+                        }
+                        out += '</td>';
+                        out += '<td><small>' + escapeHtml(csq.consequence || '') + '</small></td>';
+                        out += '<td><small>' + escapeHtml(csq.biotype || '') + '</small></td>';
+                        out += '<td>' + escapeHtml(csq.am_class || '');
+                        if (csq.am_pathogenicity && typeof csq.am_pathogenicity === 'number') {
+                            out += ' (' + csq.am_pathogenicity.toFixed(2) + ')';
+                        }
+                        out += '</td></tr>';
+                    });
+                    return out;
+                };
+
+                var csqHeader = '<div class="table-responsive"><table class="table table-sm table-striped mb-0">'
+                    + '<thead class="table-dark"><tr>'
+                    + '<th>Gene</th><th>Transcript</th><th>Protein change</th><th>Consequence</th>'
+                    + '<th>Biotype</th><th>AlphaMissense</th>'
+                    + '</tr></thead><tbody>';
+
+                var csqLimit = 5;
+                html += '<div class="col-12 mt-3"><div class="card"><div class="card-body">';
+                html += '<h5 class="card-title">Transcript Consequences</h5>';
+                html += csqHeader + renderCsqRows(sortedCsq.slice(0, csqLimit)) + '</tbody></table></div>';
+                if (sortedCsq.length > csqLimit) {
+                    var extraCsq = sortedCsq.length - csqLimit;
+                    html += '<details class="mt-2">'
+                        + '<summary class="text-primary" style="cursor: pointer;">Show ' + extraCsq
+                        + ' more transcript' + (extraCsq === 1 ? '' : 's') + ' (' + sortedCsq.length + ' total)</summary>'
+                        + '<div class="mt-2">' + csqHeader + renderCsqRows(sortedCsq.slice(csqLimit))
+                        + '</tbody></table></div></div></details>';
+                }
+                html += '</div></div></div>';
             }
 
             html += '</div>';

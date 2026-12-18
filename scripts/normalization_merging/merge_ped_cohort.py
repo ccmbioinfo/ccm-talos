@@ -16,6 +16,8 @@ from pathlib import Path
 HPO_RE = re.compile(r"HP:\d{7}")
 # the only PED sex / phenotype codes Talos reads; normalize_ped_hpo.py has already recoded everything else
 VALID_CODES = {"0", "1", "2"}
+# allowed values for the optional seq_type column in families.tsv / cohort_map.tsv
+VALID_SEQ_TYPES = ("LR", "SR", "SR_hg19_liftover", "SR_WES_hg19_liftover")
 
 
 def write_file(path: Path, text: str, force: bool) -> str:
@@ -96,11 +98,18 @@ def check_date(value: str, family_id: str) -> str:
     return value
 
 
+def check_seq_type(value: str, family_id: str) -> str:
+    """value, if it is one of VALID_SEQ_TYPES."""
+    if value not in VALID_SEQ_TYPES:
+        sys.exit(f"{family_id}: invalid seq_type {value!r} (expected {', '.join(VALID_SEQ_TYPES)})")
+    return value
+
+
 def merge_families(table: Path, require_cohort_map: bool) -> tuple[str, list[str], str | None, int]:
     """Cohort PED text, QC lines, cohort map text (None if not written) and the number of mapped families."""
-    # families.tsv: tab-separated with a header row. family_id, ped and hpo are required; cohort and processed_date
-    # are optional and only feed the cohort map; other columns (snv_vcf, sv_vcf, cnv_vcf) are ignored, so the same
-    # table serves all three merge scripts
+    # families.tsv: tab-separated with a header row. family_id, ped and hpo are required; cohort, processed_date and
+    # seq_type are optional and only feed the cohort map; other columns (snv_vcf, sv_vcf, cnv_vcf) are ignored, so the
+    # same table serves all three merge scripts
     with table.open(newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         columns = set(reader.fieldnames or [])
@@ -108,9 +117,12 @@ def merge_families(table: Path, require_cohort_map: bool) -> tuple[str, list[str
     missing = {"family_id", "ped", "hpo"} - columns
     if missing:
         sys.exit(f"{table}: missing columns {sorted(missing)}")
-    has_cohort, has_date = "cohort" in columns, "processed_date" in columns
-    if require_cohort_map and not (has_cohort or has_date):
-        sys.exit(f"{table}: --cohort-map-out requested but missing 'cohort' / 'processed_date' columns")
+    has_cohort = "cohort" in columns
+    has_date = "processed_date" in columns
+    has_seq_type = "seq_type" in columns
+    has_map_cols = has_cohort or has_date or has_seq_type
+    if require_cohort_map and not has_map_cols:
+        sys.exit(f"{table}: --cohort-map-out requested but missing 'cohort' / 'processed_date' / 'seq_type' columns")
     if not rows:
         sys.exit(f"{table}: no family rows found")
 
@@ -122,6 +134,7 @@ def merge_families(table: Path, require_cohort_map: bool) -> tuple[str, list[str
     hpo_counts, without_hpo = [], []
     cohort_counts, without_cohort = Counter(), 0
     dates, without_date = [], 0
+    seq_type_counts, without_seq_type = Counter(), 0
     for line_number, row in enumerate(rows, 2):
         fam = (row["family_id"] or "").strip()
         ped_cell = (row["ped"] or "").strip()
@@ -145,10 +158,11 @@ def merge_families(table: Path, require_cohort_map: bool) -> tuple[str, list[str
         else:
             without_hpo.append(fam)
 
-        # cohort map row: family, cohort (blank -> Talos groups it under 'Other'), processed_date if that column exists;
-        # a family with neither value gets no row
+        # cohort map row: family, cohort (blank -> Talos groups it under 'Other'), plus processed_date / seq_type when
+        # those columns exist; a family with none of those values gets no row
         cohort = (row["cohort"] or "").strip() if has_cohort else ""
         date = (row["processed_date"] or "").strip() if has_date else ""
+        seq_type = (row["seq_type"] or "").strip() if has_seq_type else ""
         if has_cohort:
             if cohort:
                 cohort_counts[cohort] += 1
@@ -159,8 +173,18 @@ def merge_families(table: Path, require_cohort_map: bool) -> tuple[str, list[str
                 dates.append(check_date(date, fam))
             else:
                 without_date += 1
-        if (has_cohort or has_date) and (cohort or date):
-            map_rows.append((fam, cohort, date) if has_date else (fam, cohort))
+        if has_seq_type:
+            if seq_type:
+                seq_type_counts[check_seq_type(seq_type, fam)] += 1
+            else:
+                without_seq_type += 1
+        if has_map_cols and (cohort or date or seq_type):
+            map_row = [fam, cohort]
+            if has_date:
+                map_row.append(date)
+            if has_seq_type:
+                map_row.append(seq_type)
+            map_rows.append(tuple(map_row))
 
         # cohort PED rows: the family's HPO terms as column 7 on affected rows only (Talos reads the phenotype of
         # affected samples from there); unaffected and unknown rows stay 6 columns
@@ -178,7 +202,7 @@ def merge_families(table: Path, require_cohort_map: bool) -> tuple[str, list[str
                     n_unknown += 1
                 out_lines.append("\t".join(r) + "\n")
 
-    # QC summary: counts of samples by phenotype, HPO terms per family, families per cohort, processed_date range
+    # QC summary: counts of samples by phenotype, HPO terms per family, cohorts, processed_date range, seq_type counts
     qc = [f"families: {len(families)}",
           f"samples: {len(sample_family)} (affected: {n_affected}, unaffected: {n_unaffected}, unknown: {n_unknown})",
           f"families with HPO: {len(hpo_counts)}, without HPO: {len(without_hpo)}"]
@@ -197,13 +221,22 @@ def merge_families(table: Path, require_cohort_map: bool) -> tuple[str, list[str
             qc.append(f"processed_date: {len(dates)} families ({min(dates)} to {max(dates)}), missing={without_date}")
         else:
             qc.append(f"processed_date: 0 families, missing={without_date}")
+    if has_seq_type:
+        parts = [f"{k}={v}" for k, v in sorted(seq_type_counts.items())]
+        if without_seq_type:
+            parts.append(f"missing={without_seq_type}")
+        qc.append("seq_type: " + (", ".join(parts) if parts else "none"))
 
-    # the cohort map (header + one row per mapped family) is written when the table has a cohort or processed_date
-    # column with at least one value, or when --cohort-map-out asks for it
+    # the cohort map (header + one row per mapped family) is written when the table has a cohort, processed_date or
+    # seq_type column with at least one value, or when --cohort-map-out asks for it
     map_text = None
-    if (has_cohort or has_date) and (map_rows or require_cohort_map):
-        header = ("family_id", "cohort", "processed_date") if has_date else ("family_id", "cohort")
-        map_text = "".join("\t".join(r) + "\n" for r in [header] + map_rows)
+    if has_map_cols and (map_rows or require_cohort_map):
+        header = ["family_id", "cohort"]
+        if has_date:
+            header.append("processed_date")
+        if has_seq_type:
+            header.append("seq_type")
+        map_text = "".join("\t".join(r) + "\n" for r in [tuple(header)] + map_rows)
     return "".join(out_lines), qc, map_text, len(map_rows)
 
 
@@ -212,8 +245,8 @@ def main() -> None:
     parser.add_argument("--table", required=True, type=Path, help="families.tsv with columns family_id, ped, hpo")
     parser.add_argument("--out", required=True, type=Path, help="Output Talos cohort PED path")
     parser.add_argument("--cohort-map-out", type=Path,
-                        help="Optional output path for cohort map TSV (default: <base>.cohort_map.tsv when 'cohort' "
-                             "or 'processed_date' is populated)")
+                        help="Optional output path for cohort map TSV (default: <base>.cohort_map.tsv when 'cohort', "
+                             "'processed_date', or 'seq_type' is populated)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output if it differs")
     args = parser.parse_args()
 

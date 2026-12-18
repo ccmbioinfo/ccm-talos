@@ -11,13 +11,13 @@ run each script and what it does.
 | `normalize_sv.py` | one family's SV or CNV VCF(s) from one caller | normalised VCF |
 | `merge_sv_cohort.py` | `families.tsv` (`family_id`, `sv_vcf`, `cnv_vcf`, `ped`) | one cohort SV/CNV VCF |
 | `normalize_ped_hpo.py` | one family's optional PED, optional HPO, and sample ID map | normalised 6-col PED + normalised HPO |
-| `merge_ped_cohort.py` | `families.tsv` (`family_id`, `ped`, `hpo`, optional `cohort`, `processed_date`) | Talos cohort PED (+ optional `cohort_map.tsv`) |
+| `merge_ped_cohort.py` | `families.tsv` (`family_id`, `ped`, `hpo`, optional `cohort`, `processed_date`, `seq_type`) | Talos cohort PED (+ optional `cohort_map.tsv`) |
 
 To prepare a cohort for TALOS, normalize each family's small-variant VCF, SV/CNV VCF(s), and PED/HPO files, then merge
 them across the cohort. All three cohort merge scripts (`merge_small_variant_cohort.py`, `merge_sv_cohort.py`,
 `merge_ped_cohort.py`) accept the same `families.tsv` table (`family_id`, `snv_vcf`, `sv_vcf`, `cnv_vcf`, `ped`, `hpo`,
-and optional `cohort`, `processed_date`; see [`examples/families.tsv`](examples/families.tsv)) and each reads only the
-columns it needs. Long-read and short-read samples can be merged together.
+and optional `cohort`, `processed_date`, `seq_type`; see [`examples/families.tsv`](examples/families.tsv)) and each
+reads only the columns it needs. Long-read and short-read samples can be merged together.
 
 ## Requirements
 
@@ -176,14 +176,14 @@ python merge_sv_cohort.py --table families.tsv --out cohort/sv_cnv
 ```
 
 `families.tsv` - tab-separated, header row, one row per family (see [`examples/families.tsv`](examples/families.tsv)
-for additional combinations; extra columns such as `snv_vcf`, `hpo`, `cohort`, and `processed_date` are ignored, so the
-same table can be shared with `merge_small_variant_cohort.py` and `merge_ped_cohort.py`):
+for additional combinations; extra columns such as `snv_vcf`, `hpo`, `cohort`, `processed_date`, and `seq_type` are
+ignored, so the same table can be shared with `merge_small_variant_cohort.py` and `merge_ped_cohort.py`):
 
 ```
-family_id   snv_vcf                  sv_vcf                        cnv_vcf                              ped             hpo                 cohort     processed_date
-FAM1        /path/FAM1.snv.vcf.gz    /path/FAM1.sv.pbsv.vcf.gz     /path/FAM1.cnv.hificnv.vcf.gz        /path/FAM1.ped  /path/FAM1.hpo.txt  cohort_A   2026-01-15
-FAM2        /path/FAM2.snv.vcf.gz    /path/FAM2.sv.dragen-sv.vcf.gz                                     /path/FAM2.ped  /path/FAM2.hpo.txt  cohort_B   2026-02-01
-FAM3        /path/FAM3.snv.vcf.gz    /path/FAM3.sv.sawfish.vcf.gz                                       /path/FAM3.ped  /path/FAM3.hpo.txt  cohort_A   2026-02-10
+family_id   snv_vcf                  sv_vcf                        cnv_vcf                              ped             hpo                 cohort     processed_date  seq_type
+FAM1        /path/FAM1.snv.vcf.gz    /path/FAM1.sv.pbsv.vcf.gz     /path/FAM1.cnv.hificnv.vcf.gz        /path/FAM1.ped  /path/FAM1.hpo.txt  cohort_A   2026-01-15      LR
+FAM2        /path/FAM2.snv.vcf.gz    /path/FAM2.sv.dragen-sv.vcf.gz                                     /path/FAM2.ped  /path/FAM2.hpo.txt  cohort_B   2026-02-01      SR
+FAM3        /path/FAM3.snv.vcf.gz    /path/FAM3.sv.sawfish.vcf.gz                                       /path/FAM3.ped  /path/FAM3.hpo.txt  cohort_A   2026-02-10      LR
 ```
 
 - `sv_vcf` / `cnv_vcf`: `normalize_sv.py` outputs; either or both may be empty (if only one is present it is merged on
@@ -260,16 +260,18 @@ python3 merge_ped_cohort.py --table families.tsv --out cohort/cohort.talos.ped \
     [--force]
 ```
 
-- Uses `family_id`, `ped`, and `hpo` (plus optional `cohort` and `processed_date`) from `families.tsv` (see
-  [`examples/families.tsv`](examples/families.tsv)); extra columns such as `snv_vcf`, `sv_vcf`, `cnv_vcf` are ignored.
+- Uses `family_id`, `ped`, and `hpo` (plus optional `cohort`, `processed_date`, and `seq_type`) from `families.tsv`
+  (see [`examples/families.tsv`](examples/families.tsv)); extra columns such as `snv_vcf`, `sv_vcf`, `cnv_vcf` are
+  ignored.
 - Validates each family's normalized 6-column PED (`family_id` matches, valid `0/1/2` sex/phenotype, non-zero parents
   exist in the same family, no duplicate sample or family IDs across the cohort).
 - Attaches the family's comma-separated `HP:` terms as column 7 on every affected row (`phenotype == 2`); unaffected
   and unknown rows remain 6 columns.
 - A blank `hpo` cell or an empty HPO file is allowed (affected rows stay 6 columns, noted in `.qc.txt`). Providing HPO
   terms for a family with no affected rows fails.
-- When optional `cohort` and/or `processed_date` columns are present and populated, automatically writes
-  `<base>.cohort_map.tsv` (`family_id<TAB>cohort`, or `family_id<TAB>cohort<TAB>processed_date` when `processed_date`
-  is present), ready for Talos's `cohort_map` input TSV column / `--cohort_map`. Non-blank `processed_date` values are
-  validated as `YYYY-MM-DD`, and families with a blank `cohort` fall under `Other` in Talos.
+- When optional `cohort`, `processed_date`, and/or `seq_type` columns are present and populated, automatically writes
+  `<base>.cohort_map.tsv` (`family_id`, `cohort`, plus `processed_date` and/or `seq_type` when those columns are
+  present), ready for Talos's `cohort_map` input TSV column / `--cohort_map`. Non-blank `processed_date` values are
+  validated as `YYYY-MM-DD`, non-blank `seq_type` values must be one of `LR`, `SR`, `SR_hg19_liftover`,
+  `SR_WES_hg19_liftover`, and families with a blank `cohort` fall under `Other` in Talos.
 - Outputs: `OUT` (Talos cohort PED, no header), `<OUT>.qc.txt`, and optional `<base>.cohort_map.tsv`.

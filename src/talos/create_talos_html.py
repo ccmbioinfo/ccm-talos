@@ -9,6 +9,7 @@ but we don't need to keep paring it down and down
 """
 
 import json
+import math
 import re
 from argparse import ArgumentParser
 from collections import defaultdict
@@ -24,6 +25,7 @@ from loguru import logger
 
 from talos.config import config_retrieve
 from talos.models import (
+    MIN_GQ,
     GeneDetail,
     PanelApp,
     PanelShort,
@@ -70,6 +72,21 @@ REASON_EMOJI_DESCRIPTIONS = {
     'pheno': 'Newly phenotype-matched',
     'green': 'Newly Green in PanelApp',
 }
+FLAG_DESCRIPTIONS: dict[str, str] = {
+    'Low GQ': f'Genotype quality (GQ) is below {MIN_GQ}.',
+    'AB Ratio': 'Allele balance is outside expected ranges (≤0.15 overall, outside 0.25–0.75 for het, or ≤0.85 for hom).',
+    'Low Read Depth': (
+        'Read depth (DP) is below the minimum threshold (default: 10); ClinVar P/LP calls are retained with this flag.'
+    ),
+    'Low Alt Support': 'Alternate allele read count (AD) is below the minimum threshold (default: 5).',
+    'Ambiguous Cat.1 MOI': (
+        'ClinVar P/LP variant reported under a dominant model in a gene associated with both dominant and recessive '
+        'inheritance.'
+    ),
+    'Affected female with heterozygous variant in XLR gene': (
+        'Heterozygous call in an affected female for a biallelic/X-linked recessive gene.'
+    ),
+}
 
 # the labelled SV VCF's gnomAD SV ID (run_sv_filtering writes gnomad_sv_ID; INFO keys are lowercased on read)
 GNOMAD_SV_KEY = 'gnomad_sv_id'
@@ -80,6 +97,22 @@ GNOMAD_SV_ID_PREFIX = re.compile(r'^gnomAD-SV_v\d+_')
 def gnomad_sv_browser_id(svid: str) -> str:
     """The gnomAD browser's ID for an SVAFotate gnomAD SV ID: gnomAD-SV_v3_DEL_chr1_143f6519 -> DEL_chr1_143f6519"""
     return GNOMAD_SV_ID_PREFIX.sub('', svid)
+
+
+def format_af(value: Any) -> str:
+    """Format an allele frequency in scientific notation (e.g. 3.21e-6), keeping exact zero as '0'."""
+    if value is None:
+        return 'N/A'
+    try:
+        af = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(af):
+        return 'N/A'
+    if af == 0:
+        return '0'
+    mantissa, exp = f'{af:.2e}'.split('e')
+    return f'{mantissa}e{int(exp)}'
 
 
 def parse_ids_from_file(ext_id_file: str | None) -> dict[str, str] | None:
@@ -140,19 +173,20 @@ def known_date_prefix_check(all_results: ResultData, external_id_map: dict[str, 
     return sorted(known_prefixes.keys())
 
 
-def parse_cohort_map(cohort_map_file: str | None) -> dict[str, str] | None:
+def parse_cohort_map(cohort_map_file: str | None) -> tuple[dict[str, str] | None, dict[str, str]]:
     """
-    Read a mapping of family ID -> sub-cohort name from a JSON, TSV, or CSV file.
+    Read a mapping of family ID -> sub-cohort name (and optional family ID -> seq_type) from a JSON, TSV, or CSV file.
     Skips blank lines, comment lines starting with '#', and an optional header row.
     """
     if cohort_map_file is None:
-        return None
+        return None, {}
     file_as_path = to_anypath(cohort_map_file)
     if not file_as_path.exists():
         logger.warning(f'Cohort map file {cohort_map_file} does not exist or was not accessible, skipping')
-        return None
+        return None, {}
 
     cohort_mapping: dict[str, str] = {}
+    seq_type_mapping: dict[str, str] = {}
     suffix = file_as_path.suffix.lower()
     if suffix == '.json':
         raw = read_json_from_path(cohort_map_file)
@@ -168,6 +202,7 @@ def parse_cohort_map(cohort_map_file: str | None) -> dict[str, str] | None:
         header_family_cols = {'family', 'family_id', 'fid'}
         header_cohort_cols = {'cohort', 'subcohort', 'sub_cohort', 'group', 'study', 'project'}
         seen_first_row = False
+        seq_type_idx: int | None = None
         with file_as_path.open(encoding='utf-8') as handle:
             for line in handle:
                 stripped = line.strip()
@@ -179,16 +214,21 @@ def parse_cohort_map(cohort_map_file: str | None) -> dict[str, str] | None:
                 family_id, subcohort = parts[0], parts[1]
                 if not seen_first_row:
                     seen_first_row = True
+                    lowered = [part.lower() for part in parts]
                     if family_id.lower() in header_family_cols and subcohort.lower() in header_cohort_cols:
+                        if 'seq_type' in lowered:
+                            seq_type_idx = lowered.index('seq_type')
                         continue
                 if family_id and subcohort:
                     cohort_mapping[family_id] = subcohort
+                if family_id and seq_type_idx is not None and len(parts) > seq_type_idx and parts[seq_type_idx]:
+                    seq_type_mapping[family_id] = parts[seq_type_idx]
     else:
         raise ValueError(
             f'Unsupported file format: {cohort_map_file} - expected JSON, TSV or CSV, with correct extension.',
         )
 
-    return cohort_mapping
+    return cohort_mapping, seq_type_mapping
 
 
 def _sanitize_cohort_filename(subcohort: str) -> str:
@@ -324,6 +364,70 @@ def variant_in_forbidden_gene(variant_obj: ReportVariant, forbidden_genes):
     return any(tx_con['gene'] in forbidden_genes for tx_con in variant_obj.var_data.transcript_consequences)
 
 
+def _variant_collapse_key(report_variant: ReportVariant) -> tuple[str, ...]:
+    """
+    Identify a unique (variant, gene) candidate within a sample so multiple MOI hits collapse onto one HTML row.
+    Different genes on the same variant/SV, and different variants in a comp-het pair, produce distinct keys.
+    """
+    var_data = report_variant.var_data
+    var_type = var_data.__class__.__name__
+    coords = var_data.coordinates.string_format
+    if isinstance(var_data, StructuralVariant):
+        return (
+            var_type,
+            coords,
+            str(var_data.info.get('svtype', '')),
+            str(var_data.info.get('end', '')),
+            str(var_data.info.get('svlen', '')),
+            report_variant.gene,
+        )
+    if isinstance(var_data, ShortTandemRepeat):
+        locus = var_data.locus or str(var_data.info.get('locus', ''))
+        return (var_type, coords, locus, report_variant.gene)
+    return (var_type, coords, report_variant.gene)
+
+
+def collapse_report_variants_by_moi(variants: list[ReportVariant]) -> list[ReportVariant]:
+    """
+    Collapse multiple ReportVariant entries for the same (variant, gene) with different MOIs into a single display
+    entry, preserving first-seen order without mutating the input ReportVariant objects.
+    """
+    grouped: dict[tuple[str, ...], list[ReportVariant]] = {}
+    for report_variant in variants:
+        grouped.setdefault(_variant_collapse_key(report_variant), []).append(report_variant)
+
+    collapsed: list[ReportVariant] = []
+    for group in grouped.values():
+        if len(group) == 1:
+            collapsed.append(group[0])
+            continue
+
+        merged = group[0].model_copy(deep=True)
+        merged.reasons = ', '.join(
+            dict.fromkeys(r.strip() for rv in group for r in rv.reasons.split(', ') if r.strip())
+        )
+        for rv in group[1:]:
+            for cat, date in rv.categories.items():
+                prev = merged.categories.get(cat)
+                if cat not in merged.categories or (date and (not prev or date < prev)):
+                    merged.categories[cat] = date
+            merged.support_vars |= rv.support_vars
+            merged.flags |= rv.flags
+            if rv.first_tagged and (not merged.first_tagged or rv.first_tagged < merged.first_tagged):
+                merged.first_tagged = rv.first_tagged
+            if rv.evidence_last_updated and rv.evidence_last_updated > merged.evidence_last_updated:
+                merged.evidence_last_updated = rv.evidence_last_updated
+            if rv.date_of_phenotype_match and (
+                not merged.date_of_phenotype_match or rv.date_of_phenotype_match > merged.date_of_phenotype_match
+            ):
+                merged.date_of_phenotype_match = rv.date_of_phenotype_match
+            merged.confidence_increase = merged.confidence_increase or rv.confidence_increase
+            merged.clinvar_increase = merged.clinvar_increase or rv.clinvar_increase
+        collapsed.append(merged)
+
+    return collapsed
+
+
 class HTMLBuilder:
     """
     Takes the input, makes the output
@@ -338,6 +442,7 @@ class HTMLBuilder:
         ext_id_map: dict[str, str] | None = None,
         ext_labels: dict | None = None,
         cohort_map: dict[str, str] | None = None,
+        seq_type_map: dict[str, str] | None = None,
     ):
         """
         Args:
@@ -348,6 +453,7 @@ class HTMLBuilder:
             ext_id_map (dict[str, str], optional): a mapping of sample IDs to external IDs, optional
             ext_labels (dict | None): a nested dictionary of sample IDs, variant identifiers, and labels, or None
             cohort_map (dict[str, str] | None): optional mapping of family IDs to sub-cohort names
+            seq_type_map (dict[str, str] | None): optional mapping of family IDs to sequencing types
         """
 
         if ext_id_map is None:
@@ -355,6 +461,7 @@ class HTMLBuilder:
 
         self.ext_id_map = ext_id_map or {}
         self.cohort_map = cohort_map
+        self.seq_type_map = seq_type_map or {}
 
         # ID to use if this is a subset report
         self.subset_id = subset_id
@@ -560,6 +667,7 @@ class HTMLBuilder:
             keep_trailing_newline=False,
             lstrip_blocks=True,
         )
+        env.filters['format_af'] = format_af
         template = env.get_template('index.html.jinja')
         content = template.render(**template_context)
         with open(output_filepath, 'w') as handle:
@@ -587,6 +695,7 @@ class Sample:
         self.subcohort: str | None = (
             html_builder.cohort_map.get(self.family_id, OTHER_COHORT) if html_builder.cohort_map is not None else None
         )
+        self.seq_type: str | None = html_builder.seq_type_map.get(self.family_id)
         self.family_members = metadata.members
         self.phenotypes = metadata.phenotypes
         self.ext_id = html_builder.ext_id_map.get(name, name)
@@ -603,7 +712,14 @@ class Sample:
         else:
             self.sample_link = None
 
-        # Ingest variants excluding any on the forbidden gene list
+        # Ingest non-forbidden current-run variants, collapsing multiple MOIs for the same (variant, gene)
+        filtered_variants = [
+            report_variant
+            for report_variant in variants
+            # the report can contain results found previously but not now, unsure if we want these reported
+            if report_variant.found_in_current_run
+            and not variant_in_forbidden_gene(report_variant, html_builder.forbidden_genes)
+        ]
         self.variants = [
             Variant(
                 report_variant,
@@ -611,10 +727,7 @@ class Sample:
                 ext_labels.get(report_variant.var_data.coordinates.string_format, []),
                 html_builder,
             )
-            for report_variant in variants
-            # the report can contain results found previously but not now, unsure if we want these reported
-            if report_variant.found_in_current_run
-            and not variant_in_forbidden_gene(report_variant, html_builder.forbidden_genes)
+            for report_variant in collapse_report_variants_by_moi(filtered_variants)
         ]
 
         # Pre-serialize complex nested objects for Jinja2
@@ -767,7 +880,16 @@ class Variant:
         )
 
         self.support_vars = report_variant.support_vars
-        self.warning_flags = report_variant.flags
+        flags = set(report_variant.flags)
+        proband_call = report_variant.sample_calls.get(report_variant.sample)
+        if (
+            isinstance(self.var_data, SmallVariant)
+            and proband_call is not None
+            and proband_call.gq is not None
+            and proband_call.gq < MIN_GQ
+        ):
+            flags.add('Low GQ')
+        self.warning_flags: list[tuple[str, str]] = [(flag, FLAG_DESCRIPTIONS.get(flag, '')) for flag in sorted(flags)]
         # these are the panel IDs which are matched based on HPO matching in PanelApp
         self.pheno_matches = {f'{name}({pid})' for pid, name in report_variant.panels.matched.items()}
         # these are the panel IDs we manually applied to this whole cohort
@@ -1051,7 +1173,7 @@ def main(
 
     # can be None if absent, or is a lookup of sample ID in VCF ~ an external ID
     external_id_map = parse_ids_from_file(ext_id_file)
-    cohort_map = parse_cohort_map(cohort_map_file)
+    cohort_map, seq_type_map = parse_cohort_map(cohort_map_file)
 
     labels_file: dict[str, dict] = read_json_from_path(external_labels, {})
 
@@ -1071,6 +1193,7 @@ def main(
         ext_id_map=external_id_map,
         ext_labels=labels_file,
         cohort_map=cohort_map,
+        seq_type_map=seq_type_map,
     )
 
     # if this fails with a NoVariantsFoundException, there were no variants to present in the whole cohort
@@ -1091,6 +1214,7 @@ def main(
                 link_engine=link_builder,
                 ext_id_map=external_id_map,
                 ext_labels=labels_file,
+                seq_type_map=seq_type_map,
             )
             try:
                 logger.debug(f'Attempting to create sub-cohort report {subcohort!r} at {sub_output}')
@@ -1110,6 +1234,7 @@ def main(
             link_engine=link_builder,
             ext_id_map=external_id_map,
             ext_labels=labels_file,
+            seq_type_map=seq_type_map,
         )
         try:
             output_filepath = join(report_output_dir, report)

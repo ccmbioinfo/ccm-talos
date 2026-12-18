@@ -56,6 +56,7 @@ MAX_WT = 0.15
 MIN_HET = 0.25
 MAX_HET = 0.75
 MIN_HOM = 0.85
+MIN_GQ = 20
 
 # dictionary for translating all the previous aliases for categories to their more descriptive names
 CATEGORY_TRANSLATOR: dict[str, str] = {
@@ -278,9 +279,20 @@ class SmallVariant(VariantCommon):
 
     def get_sample_flags(self, sample: str) -> set[str]:
         """
-        gets all report flags for this sample - currently only one flag
+        gets all report flags for this sample
         """
-        return self.dodgy_ab_ratio_test(sample) | self.insufficient_read_depth_strict(sample)
+        return (
+            self.dodgy_ab_ratio_test(sample)
+            | self.insufficient_read_depth_strict(sample)
+            | self.insufficient_gq(sample)
+        )
+
+    def insufficient_gq(self, sample: str, threshold: int = MIN_GQ) -> set[str]:
+        """Flag low genotype quality for this sample when GQ is present and below threshold."""
+        call = self.sample_calls.get(sample)
+        if call is not None and call.gq is not None and call.gq < threshold:
+            return {'Low GQ'}
+        return set()
 
     def insufficient_read_depth(self, sample: str, threshold: int = 10, var_is_cat_1: bool = False) -> set[str]:
         """
