@@ -19,6 +19,7 @@
     data-candidate-status="{{ variant.candidate_status }}"
     data-panel-categories="{{ variant.panel_categories|sort|join(',') }}"
     data-subcohort="{{ sample.subcohort|default('', true)|e }}"
+    data-seq-type="{{ sample.seq_type|default('', true)|e }}"
 >
     <td style="white-space: nowrap" class="details-control">
         {# Individual ID - Click to expand details #}
@@ -33,6 +34,9 @@
         {% endif %}
         {% if sample.family_id %}
             <br><span class="text-muted">Family: {{ sample.family_id|e }}</span>
+        {% endif %}
+        {% if sample.seq_type %}
+            <br><span class="text-muted">Seq: {{ sample.seq_type|e }}</span>
         {% endif %}
         {% if sample.subcohort %}
             <br><span class="text-muted">Cohort: {{ sample.subcohort|e }}</span>
@@ -82,13 +86,13 @@
         <small class="text-muted">
             gnomAD v4 AC: <a href="{{ gnomad_url }}" target="_blank">{{ variant.var_data.info.gnomad_ac }}</a>
             {% if variant.var_data.info.gnomad_af is not none %}
-            | AF: <a href="{{ gnomad_url }}" target="_blank">{{ variant.var_data.info.gnomad_af | round(4) }}</a>
+            | AF: <a href="{{ gnomad_url }}" target="_blank">{{ variant.var_data.info.gnomad_af | format_af }}</a>
             {% endif %}
         </small>
         {% elif variant.var_type == 'StructuralVariant' and variant.var_data.info and variant.var_data.info.gnomad_key %}
         <br>
         <small class="text-muted">
-            gnomAD v4 SV AF: <a href="https://gnomad.broadinstitute.org/variant/{{variant.var_data.info.gnomad_key|urlencode}}?dataset=gnomad_sv_r4" target="_blank">{{ variant.var_data.info.gnomad_sv_af | round(4) }}</a>
+            gnomAD v4 SV AF: <a href="https://gnomad.broadinstitute.org/variant/{{variant.var_data.info.gnomad_key|urlencode}}?dataset=gnomad_sv_r4" target="_blank">{{ variant.var_data.info.gnomad_sv_af | format_af }}</a>
         </small>
         {% endif %}
     </td>
@@ -198,10 +202,16 @@
         {% endif %}
         {% if variant.warning_flags %}
         {% if variant.ext_labels %}<br>{% endif %}
-        {% for flag in variant.warning_flags %}
+        {% for flag, description in variant.warning_flags %}
+        {% if description %}
+        <span class="badge text-bg-warning" data-bs-toggle="tooltip" data-bs-placement="top" data-bs-title="{{ description|e }}">
+            {{ flag|replace("_", " ")|e }}
+        </span><br>
+        {% else %}
         <span class="badge text-bg-warning">
             {{ flag|replace("_", " ")|e }}
         </span><br>
+        {% endif %}
         {% endfor %}
         {% endif %}
     </td>
