@@ -59,15 +59,18 @@ mkdir -p \
     "$WORK_DIR" \
     "$TALOS_BASE/tmp"
 
+INPUT_TSV=$(readlink -f "$INPUT_TSV")
+OUTPUT_DIR=$(cd "$OUTPUT_DIR" && pwd)
+
 module load nextflow/26.04.6
 module load Singularity/3.11.3
 
-cd "$REPOSITORY"
+cd "$RUN_TMP"
 
 NEXTFLOW_ARGS=(
     -log "$LOG_DIR/nextflow_${RUN_NAME}_${SLURM_JOB_ID}.log"
-    run main.nf
-    -c configs/hpf.config
+    run "$REPOSITORY/main.nf"
+    -c "$REPOSITORY/configs/hpf.config"
     -work-dir "$WORK_DIR"
     --input_tsv "$INPUT_TSV"
     --outdir "$OUTPUT_DIR"
