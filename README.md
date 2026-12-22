@@ -103,7 +103,7 @@ sbatch docker/scripts/build_singularity.sh \
     "$TALOS_BASE/resources/container"
 ```
 
-A successful build ends with:
+A successful build ends with the following in the slurm outputs:
 
 ```text
 [SUCCESS] TALOS Singularity image passed validation.
@@ -135,14 +135,19 @@ bash "$TALOS_BASE/repo/ccm-talos/large_files/gather_files.sh"
 
 (`preparation.nf` creates `ref.fa.fai` automatically if it is missing.)
 
+Once complete, in `$TALOS_BASE/resources/reference/gather_files.log` you should see:
+
+```bash
+[SUCCESS] All 14 downloads completed successfully.
+```
+
 ### 2. Optional: AlphaGenome AVI and SpliceAI2 scores
 
 Neither dataset is downloaded by `gather_files.sh` due to licence terms. To enable them, download
 the raw files into `$TALOS_BASE/resources/reference/` before running `preparation.nf`:
 
 - **AlphaGenome AVI**: download `avi_scores_snvs_tabix.zip` from the
-  [AlphaGenome Downloads page](https://deepmind.google.com/science/alphagenome/downloads) (or pack a
-  bgzipped + tabix-indexed table uncompressed with `zip -0`) and **rename it to**
+  [AlphaGenome Downloads page](https://deepmind.google.com/science/alphagenome/downloads) and **rename it to**
   `$TALOS_BASE/resources/reference/avi_snv.zip` (`preparation.nf` checks for `avi_snv.zip` specifically
   and skips AVI if that exact filename is missing). `preparation.nf` encodes it into
   `$TALOS_BASE/resources/prepared/avi_snv_echtvar.zip`.
@@ -184,8 +189,7 @@ mkdir -p "$TALOS_BASE/logs/preparation"
 sbatch --export=ALL,TALOS_BASE="$TALOS_BASE" scripts/prepare_hpf.slurm
 ```
 
-`preparation.nf` writes prepared resources to `resources/prepared/`, creates `ref.fa.fai` beside `ref.fa` if missing,
-and pulls `resources/container/gatk_4.6.2.0.sif` via `PullGatkImage` when absent. To prepare retrospective ClinVar,
+`preparation.nf` writes prepared resources to `resources/prepared/`. To prepare retrospective ClinVar,
 PanelApp, and OMIM/HPO resources, pass an evidence date in `YYYY-MM-DD` format:
 
 ```bash
@@ -195,19 +199,29 @@ sbatch --export=ALL,TALOS_BASE="$TALOS_BASE" \
 
 ### Run Talos analysis
 
-Ensure your cohort TOML uses Talos 13 section names (`[RunSmallFiltering]`,
-`[RunSmallFiltering.de_novo]`, `[RunSvFiltering]`, `mane_status` in `csq_string`, and
-`HPOFlagging.max_ancestor_descendants`; see `configs/ccm_talos.toml`, `docs/Migration-13.md`, and
-`src/talos/example_config.toml`).
-
 Talos takes a tab-separated input TSV with required columns `cohort`, `path`, `type`, `pedigree`, and `config`
-(plus optional `history`, `sv`, `sv_annotated`, `mito`, `str`, `ext_ids`, `seqr_map`, and `cohort_map`; see
-[docs/CCMFeatures.md](docs/CCMFeatures.md#html-report-enhancements) for `cohort_map` format):
+(plus optional `history`, `sv`, `sv_annotated`, `mito`, `str`, `ext_ids`, `seqr_map`, and `cohort_map`):
+
+- **Pedigree:** standard 6-column headerless PED with an optional 7th column of comma-separated HPO terms (see
+  [`docs/Pedigree.md`](docs/Pedigree.md)). Sample names in the PED must match the sample names in the VCF(s).
+- **VCF input:** while Talos can run on individual sample VCFs (`type = ss_vcf_dir`), we recommend merging into a single
+  cohort VCF (`type = vcf`) so only one input needs to be tracked and managed. For normalizing and merging per-family
+  VCFs and PED/HPO files, see [`scripts/normalization_merging/README.md`](scripts/normalization_merging/README.md).
+- **Config:** cohort TOML defining filtering thresholds and rules; see [`configs/ccm_talos.toml`](configs/ccm_talos.toml)
+  for the CCM cohort template (and [`docs/Configuration.md`](docs/Configuration.md) for all parameters).
+- **Cohort map (optional):** TSV/CSV mapping `family_id` to sub-cohort (with optional `seq_type` displayed under
+  `Family:` in the report) to enable the Cohort filter and per-cohort split HTML reports; see
+  [docs/CCMFeatures.md](docs/CCMFeatures.md#html-report-enhancements) for format details.
+- **History (optional):** path to a prior run's `*_full_results_*.json` so reanalysis carries forward `first_tagged`
+  dates and flags newly reportable or updated candidates (leave blank for a first run; see
+  [`docs/Reanalysis.md`](docs/Reanalysis.md)).
 
 ```text
 cohort	path	type	pedigree	config	history
-short_read_2026_12	/path/to/talos/cohorts/short_read/2026-12/joint.vcf.bgz	vcf	/path/to/talos/cohorts/short_read/2026-12/cohort.ped	/path/to/talos/config/talos.toml	/path/to/talos/results/short_read/previous/full_results.json
+cohorta	/path/to/talos/cohorts/cohorta/joint.vcf.bgz	vcf	/path/to/talos/cohorts/cohorta/cohort.ped	/path/to/talos/config/talos.toml	/path/to/talos/results/cohorta/cohorta_analysis_20261101/cohorta_full_results_2026-11-01.json
 ```
+
+See [`configs/example_talos_input.tsv`](configs/example_talos_input.tsv) for an example with all optional columns populated.
 
 Submit the analysis via Slurm (`run_hpf.slurm` passes `--outdir` and validates outputs in
 `<outdir>/<cohort>_analysis_YYYYMMDD/` plus `<outdir>/talos_input_YYYYMMDD.tsv`):
@@ -218,13 +232,19 @@ mkdir -p "$TALOS_BASE/logs/talos"
 cd "$TALOS_BASE/repo/ccm-talos"
 
 sbatch --export=ALL,TALOS_BASE="$TALOS_BASE" scripts/run_hpf.slurm \
-  /path/to/talos/cohorts/short_read/2026-12/talos_input.tsv \
-  /path/to/talos/results/short_read/2026-12 \
-  short_read_2026_12
+  /path/to/talos/cohorts/cohorta/talos_input.tsv \
+  /path/to/talos/results/cohorta \
+  cohorta_2026_12
 ```
 
-Annotated shards are cached under `<outdir>/<cohort>_annotated/` and reused automatically on
-subsequent runs. Pass a fourth `YYYY-MM-DD` argument to run with retrospective evidence.
+Reuse the same output directory and `cohort` name across reanalysis cycles: each run writes into
+its own dated `<outdir>/<cohort>_analysis_YYYYMMDD/` directory and generates a ready-to-use
+`<outdir>/talos_input_YYYYMMDD.tsv` with `history` updated for the next cycle. Pass a fourth
+`YYYY-MM-DD` argument to run with retrospective evidence.
+
+## Initial Talos Cohort Setup
+For the initial setup of an existing cohort with prior family processing dates, we recommend
+seeding historical reanalysis dates first — see [`scripts/initial_setup/README.md`](scripts/initial_setup/README.md).
 
 ---
 

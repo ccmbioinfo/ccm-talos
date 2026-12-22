@@ -70,6 +70,7 @@ class Record:
 
     chrom = property(lambda self: self.fields[0])
     pos = property(lambda self: int(self.fields[1]))
+    ref = property(lambda self: self.fields[3])
     alt = property(lambda self: self.fields[4])
 
     def line(self) -> str:
@@ -156,6 +157,20 @@ def set_svlen(rec: Record, caller: str, svtype: str, changed: Counter) -> None:
         if "END" not in rec.info:
             raise Drop("cnv_no_end")
         length = int(rec.info["END"]) - rec.pos
+    elif caller == "pbsv" and svtype in ("INS", "DEL") and not rec.alt.startswith("<"):
+        # pbsv writes overlapping alleles as one multi-ALT record with SVLEN Number=., so after the split (bcftools norm
+        # -m -any) every allele has the first allele's SVLEN and the unsplit record's END. For a sequence-resolved
+        # INS/DEL pbsv's SVLEN is the REF/ALT length difference, so take SVLEN and END from REF/ALT: the same values
+        # for an unsplit record, the right ones for a split allele (counted when they change). END is only rewritten
+        # where pbsv wrote one
+        length = abs(len(rec.alt) - len(rec.ref))
+        if str(length) != (rec.info.get("SVLEN") or "").lstrip("-"):
+            changed["svlen_from_alleles_pbsv"] += 1
+        if "END" in rec.info:
+            end = str(rec.pos if svtype == "INS" else rec.pos + len(rec.ref) - 1)
+            if end != rec.info["END"]:
+                changed["end_from_alleles_pbsv"] += 1
+                rec.info["END"] = end
     else:
         value = rec.info.get("SVLEN")
         if value and "," in value:
@@ -373,12 +388,11 @@ def normalise(args, work: Path) -> dict:
     # keep the requested samples (in that order); -m 2 removes records without an ALT allele
     # (DRAGEN CNV copy-neutral blocks, ALT ".")
     view = ["bcftools", "view"] + (["-s", args.samples] if args.samples else []) + ["-m", "2", "-Ou", str(passed)]
-    # dragen-cnv: split <DEL>,<DUP> sites into one record per ALT; other callers pass through unchanged
-    split = (["bcftools", "norm", "-m", "-any", "-Ov", "-"] if args.caller == "dragen-cnv"
-             else ["bcftools", "view", "-Ov", "-"])
+    # split multi-allelic sites (e.g. DRAGEN CNV <DEL>,<DUP>, pbsv joint calls) into one record per ALT for every caller
+    split = ["bcftools", "norm", "-m", "-any", "-Ov", "-"]
     fixed = work / "fixed.vcf.gz"
     dropped, changed, svtypes = Counter(), Counter(), Counter()
-    # Python record fixes (fix_record): SVTYPE, SVLEN (drop < 50 bp), CIPOS clamp, BND partner, genotypes, SV_CALLER
+    # Python record fixes (fix_record): SVTYPE, SVLEN/END (drop < 50 bp), CIPOS clamp, BND partner, genotypes, SV_CALLER
     stream([view, split], ["bcftools", "view", "-Oz", "-o", str(fixed), "-"],
            lambda lines: fix_records(lines, args.caller, qc, dropped, changed, svtypes))
 

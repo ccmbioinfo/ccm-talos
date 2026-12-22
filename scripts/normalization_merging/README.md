@@ -56,6 +56,11 @@ Each VCF is normalized as follows:
   `bcftools norm -f ref.fa --check-ref e -m -any`
 - Set half-missing genotypes (`./1`, written by GLnexus) to `0/1`, and `./0` to `0/0`. `cyvcf2` treats partial calls as unknown, which would lose those carriers:
   `bcftools +setGT -- -t ./x -n 0`
+- Set `FORMAT/AD` to missing (`.`) for a sample whose `AD` does not have one value per allele. Some sources split
+  multi-allelic sites without splitting `AD` (seen in hg19 exome liftovers from the crg2 exome pipeline, e.g. `C>T`
+  with `AD=2,1,0`), so each allele carries the whole site's values; which one belongs to the record cannot be told,
+  and `bcftools merge` refuses them. `GT`, `DP` and `GQ` are kept. Counted in the QC as
+  `records_ad_wrong_count_set_missing`
 - Remove exact duplicate records: `bcftools norm --rm-dup exact`
 
 ### 2. `merge_small_variant_cohort.py`
@@ -115,10 +120,17 @@ python3 normalize_sv.py --caller sawfish    --out FAM.sv.sawfish.vcf.gz     [--s
 Normalization for every caller:
 
 - Keep PASS calls on chromosomes 1–22, X, and Y only
+- Split multi-allelic sites into one record per ALT for every caller (`bcftools norm -m -any`, e.g. DRAGEN CNV
+  `<DEL>,<DUP>` sites and pbsv joint calls with overlapping alleles).
 - Remove events shorter than 50 bp. Breakends and insertions of unknown length are kept. Same as `filter_length` in
   CPHI-DRAGEN-anno and crg2-pacbio.
 - Set `SVLEN` to one positive integer (a negative value or a list breaks TALOS labels):
   - pbsv and DRAGEN SV write deletions as negative lengths, so the absolute value is used.
+  - pbsv sequence-resolved INS/DEL: `SVLEN` and `END` are taken from `REF` and `ALT` (`SVLEN` = the length
+    difference; `END` = `POS` for INS, `POS + len(REF) - 1` for DEL, only where pbsv wrote an `END`). pbsv writes
+    overlapping alleles as one multi-ALT record with `SVLEN` `Number=.`, so after the split every allele has the first
+    allele's `SVLEN` and the unsplit record's `END`. For an unsplit record the values are the same as pbsv's. Changes
+    are counted as `changed_svlen_from_alleles_pbsv` and `changed_end_from_alleles_pbsv`.
   - For CNVs, `SVLEN` is recomputed as `END − POS`. HiFiCNV writes `END − POS + 1`, so we correct for that as well.
   - Breakends have no length, so `SVLEN` is removed.
 - Breakends: the partner chromosome and position are read from the bracket notation in the ALT (for example
@@ -142,7 +154,6 @@ Caller-specific steps:
   `0/0`. Similar to crg2-pacbio’s `map_CN_to_GT`, but X and Y are treated the same as autosomes (CN 0 -> 1/1,
   otherwise 0/1, Talos will fix hemizygous calls).
 - DRAGEN CNV, remove copy-neutral reference blocks (ALT `.`), same as CPHI-DRAGEN-anno.
-- DRAGEN CNV, split `<DEL>,<DUP>` sites into one record per ALT (`bcftools norm -m -any`).
 - DRAGEN CNV, set the SVTYPE from the ALT (`<DEL>` -> DEL, `<DUP>` -> DUP), same as CPHI-DRAGEN-anno does.
 - DRAGEN CNV, set a no-call (`./.`) with CN 2 to `0/0`.
 - DRAGEN SV, insertions that DRAGEN could not fully assemble have no `SVLEN`, so `SVLEN` = length of

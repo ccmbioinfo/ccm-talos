@@ -18,18 +18,56 @@ def run(cmd: list[str]) -> str:
     return subprocess.run([str(c) for c in cmd], check=True, stdout=subprocess.PIPE, universal_newlines=True).stdout
 
 
-def pipe(cmds: list[list[str]]) -> None:
-    """cmds[0] | cmds[1] | ...; fails if any command fails."""
+def pipe(cmds: list[list[str]], python_step=None):
+    """cmds[0] | cmds[1] | ...; fails if any command fails. With python_step, the (text) VCF between the last two
+    commands goes through python_step(lines_in, out) instead, and its return value is returned."""
+    head = cmds[:-1] if python_step else cmds
     procs, prev = [], None
-    for cmd in cmds:
-        p = subprocess.Popen([str(c) for c in cmd], stdin=prev, stdout=subprocess.PIPE if cmd is not cmds[-1] else None)
+    for cmd in head:
+        last = cmd is head[-1] and python_step is None
+        p = subprocess.Popen([str(c) for c in cmd], stdin=prev, stdout=None if last else subprocess.PIPE)
         if prev is not None:
             prev.close()
         procs.append(p)
         prev = p.stdout
+    result = None
+    if python_step:
+        tail = subprocess.Popen([str(c) for c in cmds[-1]], stdin=subprocess.PIPE)
+        procs.append(tail)
+        result = python_step(prev, tail.stdin)
+        prev.close()
+        tail.stdin.close()
     failed = [" ".join(p.args) for p in procs if p.wait() != 0]
     if failed:
         raise RuntimeError("command failed: " + " | ".join(failed))
+    return result
+
+
+def clear_bad_ad(lines_in, out) -> int:
+    """Copy VCF lines (bytes), setting a sample's FORMAT/AD to missing (.) where it does not have one value per
+    allele; returns the number of records changed. Other lines are written unchanged."""
+    changed = 0
+    for line in lines_in:
+        if line.startswith(b"#"):
+            out.write(line)
+            continue
+        fields = line.rstrip(b"\n").split(b"\t")
+        keys = fields[8].split(b":") if len(fields) > 9 else []
+        if b"AD" in keys:
+            ad = keys.index(b"AD")
+            n_alleles = fields[4].count(b",") + 2
+            bad = False
+            for s in range(9, len(fields)):
+                values = fields[s].split(b":")
+                if ad < len(values) and values[ad] != b"." and values[ad].count(b",") + 1 != n_alleles:
+                    values[ad] = b"."
+                    fields[s] = b":".join(values)
+                    bad = True
+            if bad:
+                changed += 1
+                line = b"\t".join(fields) + b"\n"
+        out.write(line)
+    return changed
 
 
 def count_records(vcf: Path) -> int:
@@ -133,10 +171,14 @@ def main() -> None:
         # half-missing genotypes (./1, ./0; GLnexus writes them, and the split above makes more from e.g. ./2):
         # Hail cannot hold partial calls and makes them fully missing, which would lose those carriers. Set the
         # missing allele to reference: ./1 -> 0/1, ./0 -> 0/0 (same rule as normalize_sv.py)
-        steps.append(["bcftools", "+setGT", "-Ou", "-", "--", "-t", "./x", "-n", "0"])
+        steps.append(["bcftools", "+setGT", "-Ov", "-", "--", "-t", "./x", "-n", "0"])
         # remove duplicate records (same CHROM, POS, REF and ALT)
         steps.append(["bcftools", "norm", "--rm-dup", "exact", "-Oz", "-o", tmp, "-"])
-        pipe(steps)
+        # between those two, in Python (clear_bad_ad): an AD without one value per allele is set to missing. Sources
+        # that split multi-allelic sites without splitting AD (the crg2 exome pipeline, e.g. C>T with AD 2,1,0) leave
+        # the whole site's values on each allele; which one belongs to the record cannot be told, and bcftools merge
+        # refuses them. GT, DP and GQ are kept
+        ad_set_missing = pipe(steps, clear_bad_ad)
         # index the output
         run(["bcftools", "index", "-f", "-t", tmp])
 
@@ -167,7 +209,8 @@ def main() -> None:
                 leftover.unlink()
 
     qc = {"input": args.input, "reference": args.ref, "records_in": records_in, "records_out": records_out,
-          "samples": samples, "lod_removed": int(has_lod), "monoallelic_filter_removed": int(has_monoallelic)}
+          "samples": samples, "lod_removed": int(has_lod), "monoallelic_filter_removed": int(has_monoallelic),
+          "records_ad_wrong_count_set_missing": ad_set_missing}
     Path(args.out[: -len(".vcf.gz")] + ".qc.tsv").write_text("".join(f"{k}\t{v}\n" for k, v in qc.items()))
     print(f"{records_in} records in -> {records_out} written to {out} (samples {samples})")
 
