@@ -235,6 +235,9 @@ fi
 summary_fail=0
 script_name_summary="$(basename "$0")"
 for target in "${DOWNLOAD_TARGETS[@]}"; do
+  if [ "$target" = "$GRCh38" ] && [ -f "$GRCh38_decompressed" ]; then
+    continue
+  fi
   if [ ! -f "$target" ]; then
     log "[MISSING] $target"
     summary_fail=$((summary_fail+1))
