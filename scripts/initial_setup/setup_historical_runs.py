@@ -5,10 +5,23 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
+import gzip
 import os
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+
+def vcf_samples(path: Path) -> set[str]:
+    """Read sample IDs from a plain or bgzipped/gzipped VCF #CHROM header line."""
+    with path.open("rb") as raw:
+        is_gz = raw.read(2) == b"\x1f\x8b"
+    opener = gzip.open if is_gz else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("#CHROM\t"):
+                return set(line.rstrip("\n").split("\t")[9:])
+    return set()
 
 
 def main() -> None:
@@ -33,6 +46,8 @@ def main() -> None:
     cohort = row["cohort"].strip()
     ped_path = Path(row["pedigree"].strip())
     cohort_map = args.cohort_map or Path((row.get("cohort_map") or "").strip())
+    sv_path_str = (row.get("sv") or row.get("sv_annotated") or "").strip()
+    sv_samples = vcf_samples(Path(sv_path_str)) if sv_path_str else set()
 
     # Group families by processed_date month (YYYY-MM), skipping missing and current/future months
     months: dict[str, list[str]] = defaultdict(list)
@@ -75,6 +90,10 @@ def main() -> None:
         for col in ("history", "cohort_map"):
             if col in mrow:
                 mrow[col] = ""
+        if sv_path_str and not ({line.split("\t")[1] for line in ped_lines} & sv_samples):
+            for col in ("sv", "sv_annotated"):
+                if col in mrow:
+                    mrow[col] = ""
         with (mdir / "talos_input.tsv").open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t", lineterminator="\n")
             w.writeheader()
