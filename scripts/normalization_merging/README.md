@@ -56,6 +56,11 @@ Each VCF is normalized as follows:
   `bcftools norm -f ref.fa --check-ref e -m -any`
 - Set half-missing genotypes (`./1`, written by GLnexus) to `0/1`, and `./0` to `0/0`. `cyvcf2` treats partial calls as unknown, which would lose those carriers:
   `bcftools +setGT -- -t ./x -n 0`
+- Set `FORMAT/AD` to missing (`.`) for a sample whose `AD` does not have one value per allele. Some sources split
+  multi-allelic sites without splitting `AD` (seen in hg19 exome liftovers from the crg2 exome pipeline, e.g. `C>T`
+  with `AD=2,1,0`), so each allele carries the whole site's values; which one belongs to the record cannot be told,
+  and `bcftools merge` refuses them. `GT`, `DP` and `GQ` are kept. Counted in the QC as
+  `records_ad_wrong_count_set_missing`
 - Remove exact duplicate records: `bcftools norm --rm-dup exact`
 
 ### 2. `merge_small_variant_cohort.py`
