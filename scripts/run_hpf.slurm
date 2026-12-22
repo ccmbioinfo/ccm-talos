@@ -10,6 +10,21 @@ set -euo pipefail
 
 : "${TALOS_BASE:?Set TALOS_BASE before submitting this job}"
 
+KEEP_INTERMEDIATES=0
+POSITIONAL=()
+for arg in "$@"; do
+    if [[ "$arg" == "--keep-intermediates" ]]; then
+        KEEP_INTERMEDIATES=1
+    else
+        POSITIONAL+=("$arg")
+    fi
+done
+if (( ${#POSITIONAL[@]} > 0 )); then
+    set -- "${POSITIONAL[@]}"
+else
+    set --
+fi
+
 if (( $# < 3 || $# > 4 )); then
     echo "Usage: $0 INPUT_TSV OUTPUT_DIR RUN_NAME [EVIDENCE_DATE]" >&2
     exit 2
@@ -81,7 +96,22 @@ done
 
 test -s "$OUTPUT_DIR/talos_input_${RUN_DATE_COMPACT}.tsv"
 
+if [[ "$KEEP_INTERMEDIATES" != "1" ]]; then
+    for cohort in "${COHORTS[@]}"; do
+        result_dir="$OUTPUT_DIR/${cohort}_analysis_${RUN_DATE_COMPACT}"
+        rm -rf "$OUTPUT_DIR/${cohort}_annotated"
+        rm -f \
+            "$result_dir/${cohort}_small_variants_labelled.vcf.bgz" \
+            "$result_dir/${cohort}_small_variants_labelled.vcf.bgz.tbi" \
+            "$result_dir/${cohort}_labelled_svs.vcf.bgz" \
+            "$result_dir/${cohort}_labelled_svs.vcf.bgz.tbi"
+    done
+fi
+
 rm -r "$RUN_TMP"
 
 echo "[SUCCESS] Talos outputs passed validation for: ${COHORTS[*]}"
 echo "[SUCCESS] Removed temporary Talos work: $RUN_TMP"
+if [[ "$KEEP_INTERMEDIATES" != "1" ]]; then
+    echo "[SUCCESS] Removed intermediate annotated/labelled VCF outputs"
+fi
