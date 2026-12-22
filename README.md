@@ -221,6 +221,8 @@ cohort	path	type	pedigree	config	history
 cohorta	/path/to/talos/cohorts/cohorta/joint.vcf.bgz	vcf	/path/to/talos/cohorts/cohorta/cohort.ped	/path/to/talos/config/talos.toml	/path/to/talos/results/cohorta/cohorta_analysis_20261101/cohorta_full_results_2026-11-01.json
 ```
 
+See [`configs/example_talos_input.tsv`](configs/example_talos_input.tsv) for an example with all optional columns populated.
+
 Submit the analysis via Slurm (`run_hpf.slurm` passes `--outdir` and validates outputs in
 `<outdir>/<cohort>_analysis_YYYYMMDD/` plus `<outdir>/talos_input_YYYYMMDD.tsv`):
 
