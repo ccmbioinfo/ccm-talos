@@ -31,12 +31,12 @@ mkdir -p \
 module load nextflow/26.04.6
 module load Singularity/3.11.3
 
-cd "$REPOSITORY"
+cd "$RUN_TMP"
 
 NEXTFLOW_ARGS=(
     -log "$LOG_DIR/nextflow_${RUN_LABEL}_${RUN_DATE}_${SLURM_JOB_ID}.log"
-    run preparation.nf
-    -c configs/hpf.config
+    run "$REPOSITORY/preparation.nf"
+    -c "$REPOSITORY/configs/hpf.config"
     -work-dir "$WORK_DIR"
 )
 
